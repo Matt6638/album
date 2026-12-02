@@ -146,7 +146,16 @@ class Auth:
                 self.sessions.pop(hashlib.sha256(token.encode()).hexdigest(), None)
                 self._save()
 THUMB = 480
+VIEW = 2048                       # 写真を開いたときに送る大きさ（長い辺の画素数）。元の写真は「保存」で取り出す
 thumb_sem = threading.Semaphore(3)
+view_sem = threading.Semaphore(2)  # 表示用の画像はサムネイル作りの列に並ばせない
+
+def cache_path(cache_dir, full, size=THUMB):
+    """サムネイル・表示用画像のキャッシュの置き場所（元ファイルの場所・大きさ・更新日時で決まる）"""
+    st = os.stat(full)
+    tag = '' if size == THUMB else f'|{size}'
+    key = hashlib.sha1(f'{full}|{st.st_size}|{st.st_mtime}{tag}'.encode('utf-8')).hexdigest()
+    return os.path.join(cache_dir, key[:2], key + '.jpg')
 
 def ext_of(name):
     i = name.rfind('.')
@@ -588,12 +597,14 @@ class Handler(BaseHTTPRequestHandler):
                     if t == tid and m.get('kind') in ('image', 'video'):
                         return self.send_thumb(os.path.join(self.trash_dir(), t, m['name']), head)
                 return self.send_err(404, 'not found')
-            if path.startswith('/media/') or path.startswith('/thumb/'):
+            if path.startswith('/media/') or path.startswith('/thumb/') or path.startswith('/view/'):
                 rel = path.split('/', 2)[2]
                 if not self.allowed(rel) or not [p for p in rel.split('/') if p][1:]:
                     return self.send_err(401, 'login required')
                 if path.startswith('/media/'):
                     return self.send_file(self.safe_path(rel, self.server.root), head, media=True, dl='dl' in q)
+                if path.startswith('/view/'):
+                    return self.send_thumb(self.safe_path(rel, self.server.root), head, size=VIEW)
                 return self.send_thumb(self.safe_path(rel, self.server.root), head)
             rel = path.lstrip('/') or 'index.html'
             if rel.endswith('/'):
@@ -678,19 +689,17 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(buf)
 
     # ---- サムネイル ----
-    def send_thumb(self, full, head):
+    def send_thumb(self, full, head, size=THUMB):
         if not full or not os.path.isfile(full):
             return self.send_err(404, 'not found')
         k = kind_of(os.path.basename(full))
-        if not k:
+        if not k or (size != THUMB and k != 'image'):
             return self.send_err(404, 'not found')
-        st = os.stat(full)
-        key = hashlib.sha1(f'{full}|{st.st_size}|{st.st_mtime}'.encode('utf-8')).hexdigest()
-        cache = os.path.join(self.server.cache, key[:2], key + '.jpg')
+        cache = cache_path(self.server.cache, full, size)
         if not os.path.exists(cache):
-            with thumb_sem:
+            with (thumb_sem if size == THUMB else view_sem):
                 if not os.path.exists(cache):
-                    ok = make_thumb(full, k, cache)
+                    ok = make_thumb(full, k, cache, size)
                     if not ok:
                         return self.send_err(404, 'thumbnail failed')
         with open(cache, 'rb') as f:
@@ -703,14 +712,14 @@ class Handler(BaseHTTPRequestHandler):
         if not head:
             self.wfile.write(data)
 
-def make_thumb(src, kind, out):
+def make_thumb(src, kind, out, size=THUMB):
     """macOS の sips（画像）/ qlmanage（動画）でサムネイルを作る。どちらも元ファイルは変更しない"""
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmpdir = tempfile.mkdtemp(prefix='albumthumb-')
     try:
         if kind == 'image' and shutil.which('sips'):
             tmp = os.path.join(tmpdir, 't.jpg')
-            r = subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', str(THUMB), src, '--out', tmp],
+            r = subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80' if size == THUMB else '85', '-Z', str(size), src, '--out', tmp],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             if r.returncode == 0 and os.path.exists(tmp):
                 shutil.move(tmp, out); return True

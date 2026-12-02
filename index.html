@@ -344,6 +344,7 @@ let SERVER = null;         // このアプリをMacのアルバムサーバー�
 const encPath = rel => rel.split('/').map(encodeURIComponent).join('/');
 const mediaUrl = item => 'media/' + encPath(item.ref);
 const thumbUrl = item => 'thumb/' + encPath(item.ref) + '?m=' + item.mtime;
+const viewUrl = item => 'view/' + encPath(item.ref) + '?m=' + item.mtime;   // 画面に合わせた大きさ（元の写真は「保存」で）
 async function detectServer(){
   if (/github\.io$/.test(location.hostname)) return;
   try {
@@ -1229,7 +1230,20 @@ async function show(){
   $('#vMeta').textContent = `${V.index + 1} / ${V.items.length}　${fmtDate(file.lastModified)}　${fmtSize(file.size)}`;
   dropUrl();
   stage.innerHTML = '';
-  if (item.kind === 'image'){
+  if (item.kind === 'image' && lib.type === 'http'){
+    const ph = new Image(); ph.alt = item.name; ph.className = 'ph'; ph.src = thumbUrl(item);
+    stage.appendChild(ph);                                   // 読み込み中は小さい画像を先に出す
+    const img = new Image(); img.alt = item.name; img.decoding = 'async';
+    const load = src => new Promise(res => { img.onload = () => res(true); img.onerror = () => res(false); img.src = src; });
+    let ok = await load(viewUrl(item));
+    if (!ok && token === V.token) ok = await load(mediaUrl(item));   // 作れなかったときは元の写真
+    if (token !== V.token) return;
+    stage.innerHTML = '';
+    if (ok) stage.appendChild(img);
+    else stage.innerHTML = `<div class="msg">この画像は表示できませんでした。<br>${esc(item.name)}</div>`;
+    if (V.slide) V.timer = setTimeout(next, intervalMs());
+    preloadNext();
+  } else if (item.kind === 'image'){
     let blob = file;
     const img = new Image(); img.alt = item.name; img.decoding = 'async';
     const ok = await new Promise(res => {
@@ -1268,9 +1282,13 @@ function dropUrl(){ if (V.url && V.url.startsWith('blob:')) URL.revokeObjectURL(
 let preloadImg = null;
 async function preloadNext(){
   const n = V.items[(V.index + 1) % V.items.length];
-  if (!n || n.kind !== 'image') return;
-  if (lib.type === 'http'){ preloadImg = new Image(); preloadImg.src = mediaUrl(n); return; }
-  if (HEIC_EXT.has(extOf(n.name))) return;
+  if (!n) return;
+  if (lib.type === 'http'){
+    const p = V.items[(V.index - 1 + V.items.length) % V.items.length];   // 次と前を先読み
+    preloadImg = [n, p].filter(x => x && x.kind === 'image').map(x => { const im = new Image(); im.src = viewUrl(x); return im; });
+    return;
+  }
+  if (n.kind !== 'image' || HEIC_EXT.has(extOf(n.name))) return;
   try {
     const f = await getFile(n);
     if (preloadImg?._url) URL.revokeObjectURL(preloadImg._url);
