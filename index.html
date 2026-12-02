@@ -27,6 +27,10 @@ button{font:inherit}
 select.btn{appearance:none;-webkit-appearance:none;padding-right:26px;background-image:linear-gradient(45deg,transparent 50%,#9a9ca3 50%),linear-gradient(135deg,#9a9ca3 50%,transparent 50%);background-position:calc(100% - 14px) 52%,calc(100% - 9px) 52%;background-size:5px 5px;background-repeat:no-repeat}
 .iconbtn{background:none;border:0;color:var(--text);font-size:20px;cursor:pointer;width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none}
 .iconbtn:hover{background:var(--panel2)}
+.navbtn{flex:none;background:var(--panel2);border:1px solid var(--line);color:var(--text);font-size:15px;font-weight:600;padding:7px 12px;border-radius:10px;cursor:pointer;white-space:nowrap}
+.navbtn:hover{background:#30343b}
+.navbtn:active{transform:scale(.97)}
+@media (max-width:640px){#bar{gap:6px;padding:10px 10px}#bar .lbl{display:none}#bar .btn{padding:7px 10px}.navbtn{padding:7px 10px}#crumbs button,#crumbs .sep{display:none}#crumbs .cur{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#crumbs{flex-wrap:nowrap;overflow:hidden}}
 main{padding:16px 16px 80px;max-width:1700px;margin:0 auto}
 h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;letter-spacing:.05em}
 .loading,.empty{color:var(--sub);padding:40px 8px;text-align:center}
@@ -187,15 +191,16 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
 </head>
 <body>
 <header id="bar">
-  <button id="homeBtn" class="iconbtn" title="フォルダ一覧へ" aria-label="フォルダ一覧へ">⌂</button>
+  <button id="backBtn" class="navbtn" title="ひとつ前のフォルダへ" hidden>‹ 戻る</button>
+  <button id="homeBtn" class="navbtn" title="いちばん上のフォルダ一覧へ" hidden>⌂ トップ</button>
   <nav id="crumbs"></nav>
   <select id="sortSel" class="btn hide-sm" title="アルバムの並び順" hidden>
     <option value="auto">自動</option>
     <option value="desc">新しい順</option>
     <option value="asc">古い順</option>
   </select>
-  <button id="slideAllBtn" class="btn" hidden>▶ スライドショー</button>
-  <button id="mapBtn" class="btn" title="宿泊したホテル・施設の地図">🗾 地図</button>
+  <button id="slideAllBtn" class="btn" title="スライドショー" hidden>▶<span class="lbl"> スライドショー</span></button>
+  <button id="mapBtn" class="btn" title="宿泊したホテル・施設の地図">🗾<span class="lbl"> 地図</span></button>
 </header>
 <main id="main"></main>
 
@@ -557,6 +562,7 @@ let trail = [];            // ルートから現在までのノード列
 function setHeaderForHome(){
   crumbs.innerHTML = `<span class="cur">${SERVER ? '家族ファイル' : 'フォトアルバム'}</span>`;
   $('#sortSel').hidden = true; $('#slideAllBtn').hidden = true;
+  updateNav();
 }
 
 function stayBoxHtml(){
@@ -757,7 +763,16 @@ function startLibrary(l, root){
   renderFolder();
 }
 
+function updateNav(){
+  const deep = trail.length > 1;
+  $('#backBtn').hidden = !deep;
+  const h = $('#homeBtn');
+  h.hidden = !trail.length;
+  h.textContent = deep ? '⌂ トップ' : '⌂ ホーム';
+  h.title = deep ? 'いちばん上のフォルダ一覧へ' : 'ホーム画面へ';
+}
 function renderCrumbs(){
+  updateNav();
   crumbs.innerHTML = '';
   trail.forEach((n, i) => {
     if (i){ const s = document.createElement('span'); s.className = 'sep'; s.textContent = '›'; crumbs.appendChild(s); }
@@ -1174,7 +1189,12 @@ function folderTools(node, media, dirs, docs = []){
 }
 
 $('#sortSel').onchange = e => { localStorage.setItem('albumSort', e.target.value); if (current){ scrollPos.set(current.path, 0); renderFolder(); } };
-$('#homeBtn').onclick = () => { if (trail.length) history.go(-(trail.length)); else renderHome(); };
+$('#homeBtn').onclick = () => {
+  if (trail.length > 1) history.go(-(trail.length - 1));   // いちばん上のフォルダ一覧へ
+  else if (trail.length === 1) history.go(-1);              // ホーム画面へ
+  else renderHome();
+};
+$('#backBtn').onclick = () => { if (trail.length > 1) history.back(); };
 
 /* ============ ビューア ============ */
 const viewer = $('#viewer'), stage = $('#vstage');
