@@ -343,6 +343,8 @@ let lib = null;            // {type:'fs'|'list'|'http', name, root}
 let SERVER = null;         // このアプリをMacのアルバムサーバーから開いたときの情報
 const encPath = rel => rel.split('/').map(encodeURIComponent).join('/');
 const mediaUrl = item => 'media/' + encPath(item.ref);
+const playUrl = item => 'play/' + encPath(item.ref);         // MP4に変換したもの（VROなど）
+const mp4Name = n => n.replace(/\.[^.]+$/, '') + '.mp4';
 const thumbUrl = item => 'thumb/' + encPath(item.ref) + '?m=' + item.mtime;
 const viewUrl = item => 'view/' + encPath(item.ref) + '?m=' + item.mtime;   // 画面に合わせた大きさ（元の写真は「保存」で）
 async function detectServer(){
@@ -378,7 +380,8 @@ async function listDir(node){
       const sub = name => node.ref ? node.ref + '/' + name : name;
       for (const name of j.dirs) dirs.push({name, path: node.path + '/' + name, ref: sub(name)});
       for (const f of j.files){
-        const k = kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
+        const k = f.conv ? 'video' : kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
+        if (f.conv) it.conv = f.conv;   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
         (k ? media : docs).push(it);
       }
     } else {
@@ -392,7 +395,7 @@ async function listDir(node){
   return p;
 }
 const getFile = item => lib.type === 'fs' ? item.ref.getFile()
-  : lib.type === 'http' ? fetch(mediaUrl(item)).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }).then(b => new File([b], item.name, {lastModified: item.mtime}))
+  : lib.type === 'http' ? fetch(item.conv ? playUrl(item) : mediaUrl(item)).then(r => { if (r.status !== 200) throw new Error(r.status === 202 ? 'MP4への変換がまだ終わっていません' : 'HTTP ' + r.status); return r.blob(); }).then(b => new File([b], item.conv ? mp4Name(item.name) : item.name, {lastModified: item.mtime}))
   : Promise.resolve(item.ref);
 const sortOrder = () => localStorage.getItem('albumSort') || 'auto';
 /* 自動：日付名のフォルダ（260515_… など）が多ければ新しい順、それ以外（00_family, 01_淳宏 …）は名前順 */
@@ -1002,9 +1005,9 @@ async function saveItems(items){
   if (!share){
     for (const it of items){
       const a = document.createElement('a');
-      if (lib.type === 'http') a.href = mediaUrl(it) + '?dl=1';
+      if (lib.type === 'http') a.href = (it.conv ? playUrl(it) : mediaUrl(it)) + '?dl=1';
       else { a.href = URL.createObjectURL(await getFile(it)); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
-      a.download = it.name; document.body.appendChild(a); a.click(); a.remove();
+      a.download = it.conv ? mp4Name(it.name) : it.name; document.body.appendChild(a); a.click(); a.remove();
       await new Promise(r => setTimeout(r, 500));
     }
     toast(`${items.length}件のダウンロードを始めました`);
@@ -1018,7 +1021,7 @@ async function saveItems(items){
     for (let i = 0; i < items.length; i++){
       xfer.bar(`保存の準備中 ${i + 1}/${items.length}：${items[i].name}`, i / items.length);
       const f = await getFile(items[i]);
-      files.push(new File([f], items[i].name, {type: f.type || (items[i].kind === 'video' ? 'video/mp4' : items[i].kind === 'image' ? 'image/jpeg' : 'application/octet-stream'), lastModified: f.lastModified}));
+      files.push(new File([f], f.name || items[i].name, {type: f.type || (items[i].kind === 'video' ? 'video/mp4' : items[i].kind === 'image' ? 'image/jpeg' : 'application/octet-stream'), lastModified: f.lastModified}));
     }
   } catch (e) { BUSY = false; xfer.hide(); alert('読み込めませんでした：' + e.message); return; }
   BUSY = false;
@@ -1264,6 +1267,27 @@ async function show(){
     }
     if (V.slide) V.timer = setTimeout(next, intervalMs());
     preloadNext();
+  } else if (item.conv && lib.type === 'http'){
+    // VROなど：MacでMP4に変換したものを再生。まだなら進み具合を出して、できしだい再生する
+    let j = {};
+    try { j = await (await fetch(playUrl(item) + '?status=1', {cache: 'no-store'})).json(); } catch (e) {}
+    if (token !== V.token) return;
+    if (j.status === 'ready'){
+      const v = document.createElement('video');
+      v.controls = true; v.playsInline = true; v.autoplay = true; v.src = playUrl(item);
+      v.onended = () => { if (V.slide) next(); };
+      stage.appendChild(v); v.play().catch(() => {});
+    } else {
+      const msgs = {queued: 'MP4への変換を待っています', converting: 'MP4に変換しています',
+        failed: 'この動画は変換できませんでした（コピー制限のある録画や、壊れたファイルの可能性があります）',
+        unavailable: '変換ソフト（ffmpeg）がMacに入っていないため、まだ再生できません'};
+      j.message = msgs[j.status];
+      const waiting = j.status === 'queued' || j.status === 'converting';
+      stage.innerHTML = `<div class="msg">${esc(item.name)}<br>${esc(j.message || 'この動画は再生できませんでした')}${j.status === 'converting' && j.pct != null ? `（${j.pct}%）` : ''}
+        ${waiting ? '<br><small>この形式はそのままでは再生できないため、MacでMP4に変換しています。終わりしだい自動で再生します。</small>' : ''}</div>`;
+      if (waiting) V.timer = setTimeout(() => { if (token === V.token) show(); }, 4000);
+      else if (V.slide) V.timer = setTimeout(next, intervalMs());
+    }
   } else {
     const v = document.createElement('video');
     v.controls = true; v.playsInline = true; v.autoplay = true;

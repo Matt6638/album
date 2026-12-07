@@ -15,7 +15,7 @@ import argparse, hashlib, hmac, json, mimetypes, os, re, secrets, shutil, subpro
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 IMG_EXT = {'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'heif'}
-VID_EXT = {'mp4', 'mov', 'm4v', 'webm', 'mkv', '3gp'}
+VID_EXT = {'mp4', 'mov', 'm4v', 'webm', '3gp'}
 SKIP_DIRS = {'$RECYCLE.BIN', 'System Volume Information'}
 EXTRA_TYPES = {'.heic': 'image/heic', '.heif': 'image/heif', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v',
                '.mp4': 'video/mp4', '.webmanifest': 'application/manifest+json', '.js': 'text/javascript',
@@ -165,7 +165,130 @@ def kind_of(name):
     if name.startswith('.'):
         return None
     e = ext_of(name)
-    return 'image' if e in IMG_EXT else 'video' if e in VID_EXT else None
+    return 'image' if e in IMG_EXT else 'video' if (e in VID_EXT or e in CONV_EXT) else None
+
+# ---- 再生できない形式の動画（DVDレコーダーのVRO、AVI など）を MP4 に変換する ----
+# 元のファイルは読むだけ。作ったMP4は Mac 本体のキャッシュに置き、HDDには書き込まない
+CONV_EXT = {'vro', 'vob', 'mpg', 'mpeg', 'm2ts', 'mts', 'avi', 'wmv', 'flv', 'mkv', 'mod', 'tod', 'divx', 'asf'}
+
+def find_tool(name):
+    for p in (f'/opt/homebrew/bin/{name}', f'/usr/local/bin/{name}', shutil.which(name)):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+class Converter:
+    def __init__(self, cache_dir):
+        self.dir = os.path.join(cache_dir, 'conv')
+        os.makedirs(self.dir, exist_ok=True)
+        self.lock = threading.Lock()
+        self.q = []                 # 変換待ち（実パス）
+        self.queued = set()         # 変換待ち・変換中のキー
+        self.pct = {}               # キー -> 進み具合（0〜100）
+        self.cv = threading.Condition(self.lock)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    @staticmethod
+    def key(full):
+        # 移動・名前変更をしても作り直さなくて済むよう、場所ではなくファイルそのもの（inode・大きさ・更新日時）で決める
+        st = os.stat(full)
+        return hashlib.sha1(f'{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime}'.encode()).hexdigest()
+
+    def out(self, k):
+        return os.path.join(self.dir, k[:2], k + '.mp4')
+
+    def status(self, full):
+        """('ready'|'queued'|'converting'|'failed'|'unavailable', 進み具合)"""
+        if not find_tool('ffmpeg'):
+            return 'unavailable', None
+        k = self.key(full)
+        if os.path.exists(self.out(k)):
+            return 'ready', 100
+        if os.path.exists(self.out(k)[:-4] + '.fail'):
+            return 'failed', None
+        with self.lock:
+            if k in self.pct:
+                return 'converting', self.pct[k]
+            if k in self.queued:
+                return 'queued', None
+        return 'none', None
+
+    def request(self, full):
+        st, _ = self.status(full)
+        if st != 'none':
+            return
+        k = self.key(full)
+        with self.cv:
+            if k not in self.queued:
+                self.queued.add(k); self.q.append(full); self.cv.notify()
+
+    def _loop(self):
+        while True:
+            with self.cv:
+                while not self.q:
+                    self.cv.wait()
+                full = self.q.pop(0)
+            try:
+                self._convert(full)
+            except Exception:
+                pass
+
+    def _convert(self, full):
+        try:
+            k = self.key(full)
+        except OSError:
+            return
+        out = self.out(k)
+        try:
+            if os.path.exists(out):
+                return
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            dur = None
+            probe = find_tool('ffprobe')
+            if probe:
+                r = subprocess.run([probe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', full],
+                                   capture_output=True, text=True, timeout=120)
+                try: dur = float(r.stdout.strip())
+                except ValueError: dur = None
+            with self.lock:
+                self.pct[k] = 0
+            tmp = out[:-4] + '.part.mp4'
+            cmd = ['nice', '-n', '10', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', full,
+                   '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'yadif=deint=interlaced',
+                   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+                   '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for line in p.stdout:
+                if line.startswith('out_time_us=') and dur:
+                    try:
+                        sec = int(line.split('=')[1]) / 1e6
+                        with self.lock:
+                            self.pct[k] = max(0, min(99, int(sec / dur * 100)))
+                    except ValueError:
+                        pass
+            err = p.stderr.read()
+            p.wait()
+            if p.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                os.replace(tmp, out)
+            else:
+                try: os.remove(tmp)
+                except OSError: pass
+                with open(out[:-4] + '.fail', 'w', encoding='utf-8') as f:
+                    f.write(err[-2000:])
+        finally:
+            with self.lock:
+                self.pct.pop(k, None); self.queued.discard(k)
+
+    def scan(self, root):
+        """起動時に、HDDの中の変換が必要な動画をまとめて順番待ちに入れる"""
+        def run():
+            for d, dirs, files in os.walk(root):
+                dirs[:] = [x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS]
+                for f in files:
+                    if not f.startswith('.') and ext_of(f) in CONV_EXT:
+                        try: self.request(os.path.realpath(os.path.join(d, f)))
+                        except OSError: pass
+        threading.Thread(target=run, daemon=True).start()
 
 SYS_FILES = {'thumbs.db', 'desktop.ini', 'icon\r'}
 # ブラウザで直接開くと危険な種類（HTML・SVG など）。開かずにダウンロード扱いにする
@@ -597,6 +720,11 @@ class Handler(BaseHTTPRequestHandler):
                     if t == tid and m.get('kind') in ('image', 'video'):
                         return self.send_thumb(os.path.join(self.trash_dir(), t, m['name']), head)
                 return self.send_err(404, 'not found')
+            if path.startswith('/play/'):
+                rel = path.split('/', 2)[2]
+                if not self.allowed(rel) or not [p for p in rel.split('/') if p][1:]:
+                    return self.send_err(401, 'login required')
+                return self.api_play(self.safe_path(rel, self.server.root), head, 'dl' in q, 'status' in q)
             if path.startswith('/media/') or path.startswith('/thumb/') or path.startswith('/view/'):
                 rel = path.split('/', 2)[2]
                 if not self.allowed(rel) or not [p for p in rel.split('/') if p][1:]:
@@ -633,7 +761,12 @@ class Handler(BaseHTTPRequestHandler):
                                 dirs.append(e.name)
                         elif e.is_file(follow_symlinks=False) and file_ok(e.name) and (rel.strip('/') or not self.server.auth):
                             st = e.stat()
-                            files.append({'name': e.name, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)})
+                            item = {'name': e.name, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)}
+                            if ext_of(e.name) in CONV_EXT and self.server.conv:
+                                fp = os.path.realpath(e.path)
+                                self.server.conv.request(fp)
+                                item['conv'] = self.server.conv.status(fp)[0]
+                            files.append(item)
                     except OSError:
                         continue
         except PermissionError:
@@ -641,7 +774,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({'dirs': dirs, 'files': files})
 
     # ---- ファイル送信（動画の途中再生に必要な Range 要求に対応） ----
-    def send_file(self, full, head, media, dl=False):
+    def api_play(self, full, head, dl, only_status=False):
+        if not full or not os.path.isfile(full) or ext_of(full) not in CONV_EXT or not self.server.conv:
+            return self.send_err(404, 'not found')
+        c = self.server.conv
+        st, pct = c.status(full)
+        if only_status:
+            if st == 'none':
+                c.request(full); st = 'queued'
+            return self.send_json({'status': st, 'pct': pct})
+        if st == 'ready':
+            name = os.path.splitext(os.path.basename(full))[0] + '.mp4'
+            return self.send_file(c.out(c.key(full)), head, media=True, dl=dl, dl_name=name)
+        if st == 'none':
+            c.request(full); st = 'queued'
+        msg = {'queued': 'MP4への変換を待っています', 'converting': 'MP4に変換しています',
+               'failed': 'この動画は変換できませんでした（コピー制限のある録画や、壊れたファイルの可能性があります）',
+               'unavailable': '変換ソフト（ffmpeg）がこのMacに入っていません'}[st]
+        self.send_json({'status': st, 'pct': pct, 'message': msg}, 202 if st in ('queued', 'converting') else 409)
+
+    def send_file(self, full, head, media, dl=False, dl_name=None):
         if not full or not os.path.isfile(full) or (media and not file_ok(os.path.basename(full))):
             return self.send_err(404, 'not found')
         risky = media and ext_of(os.path.basename(full)) in RISKY_EXT
@@ -673,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
         if status == 206:
             self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
         if dl:
-            self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(os.path.basename(full)))
+            self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(dl_name or os.path.basename(full)))
         self.send_header('Cache-Control', 'private, max-age=3600' if media else 'no-cache')
         self.end_headers()
         if head:
@@ -723,6 +875,15 @@ def make_thumb(src, kind, out, size=THUMB):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             if r.returncode == 0 and os.path.exists(tmp):
                 shutil.move(tmp, out); return True
+        if kind == 'video' and ext_of(src) in CONV_EXT and find_tool('ffmpeg'):
+            tmp = os.path.join(tmpdir, 't.jpg')
+            for ss in ('8', '0'):
+                subprocess.run([find_tool('ffmpeg'), '-nostdin', '-v', 'error', '-ss', ss, '-i', src, '-frames:v', '1',
+                                '-vf', f'yadif=deint=interlaced,scale={size}:-2', '-q:v', '4', tmp],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+                if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                    shutil.move(tmp, out); return True
+            return False
         if kind == 'video' and shutil.which('qlmanage'):
             subprocess.run(['qlmanage', '-t', '-s', str(THUMB), '-o', tmpdir, src],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
@@ -753,6 +914,8 @@ def main():
     a = ap.parse_args()
     auth = Auth(a.users) if a.users else None
     os.makedirs(a.cache, exist_ok=True)
+    conv = Converter(a.cache)
+    conv.scan(os.path.abspath(a.root))
     servers = []
     for host in [h.strip() for h in a.host.split(',') if h.strip()]:   # 例：--host 127.0.0.1,100.x.x.x
         srv = ThreadingHTTPServer((host, a.port), Handler)
@@ -761,6 +924,7 @@ def main():
         srv.app = os.path.abspath(a.app)
         srv.cache = a.cache
         srv.auth = auth
+        srv.conv = conv
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)
     for srv in servers[1:]:
