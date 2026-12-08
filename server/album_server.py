@@ -177,6 +177,30 @@ def find_tool(name):
             return p
     return None
 
+def is_scrambled(path):
+    """DVDの録画（VRO・VOB）がコピー制限（CPRM/CSS）で暗号化されているか。
+    MPEGのPESヘッダにある「スクランブル」の印を、ファイルのいくつかの場所で数えて判定する（読むだけ）"""
+    try:
+        size = os.path.getsize(path)
+        tot = scr = 0
+        with open(path, 'rb') as f:
+            for pos in (0.1, 0.3, 0.5, 0.7, 0.9):
+                f.seek(int(size * pos) // 2048 * 2048)
+                for _ in range(200):
+                    b = f.read(2048)
+                    if len(b) < 2048:
+                        break
+                    if b[:4] != b'\x00\x00\x01\xba':
+                        continue
+                    i = 14 + (b[13] & 7)
+                    if b[i:i + 3] == b'\x00\x00\x01' and b[i + 3] in (0xe0, 0xbd, 0xc0):
+                        tot += 1
+                        if (b[i + 6] >> 4) & 3:
+                            scr += 1
+        return tot >= 50 and scr / tot > 0.8
+    except OSError:
+        return False
+
 class Converter:
     def __init__(self, cache_dir):
         self.dir = os.path.join(cache_dir, 'conv')
@@ -204,7 +228,13 @@ class Converter:
         k = self.key(full)
         if os.path.exists(self.out(k)):
             return 'ready', 100
-        if os.path.exists(self.out(k)[:-4] + '.fail'):
+        fail = self.out(k)[:-4] + '.fail'
+        if os.path.exists(fail):
+            try:
+                if open(fail, encoding='utf-8').read(10).startswith('PROTECTED'):
+                    return 'protected', None
+            except OSError:
+                pass
             return 'failed', None
         with self.lock:
             if k in self.pct:
@@ -243,6 +273,10 @@ class Converter:
             if os.path.exists(out):
                 return
             os.makedirs(os.path.dirname(out), exist_ok=True)
+            if ext_of(full) in ('vro', 'vob') and is_scrambled(full):
+                with open(out[:-4] + '.fail', 'w', encoding='utf-8') as f:
+                    f.write('PROTECTED コピー制限で暗号化された録画')
+                return
             dur = None
             probe = find_tool('ffprobe')
             if probe:
@@ -790,7 +824,8 @@ class Handler(BaseHTTPRequestHandler):
             c.request(full); st = 'queued'
         msg = {'queued': 'MP4への変換を待っています', 'converting': 'MP4に変換しています',
                'failed': 'この動画は変換できませんでした（コピー制限のある録画や、壊れたファイルの可能性があります）',
-               'unavailable': '変換ソフト（ffmpeg）がこのMacに入っていません'}[st]
+               'unavailable': '変換ソフト（ffmpeg）がこのMacに入っていません',
+               'protected': 'コピー制限（CPRM）で暗号化された録画のため、再生・変換できません'}[st]
         self.send_json({'status': st, 'pct': pct, 'message': msg}, 202 if st in ('queued', 'converting') else 409)
 
     def send_file(self, full, head, media, dl=False, dl_name=None):

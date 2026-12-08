@@ -1280,7 +1280,8 @@ async function show(){
     } else {
       const msgs = {queued: 'MP4への変換を待っています', converting: 'MP4に変換しています',
         failed: 'この動画は変換できませんでした（コピー制限のある録画や、壊れたファイルの可能性があります）',
-        unavailable: '変換ソフト（ffmpeg）がMacに入っていないため、まだ再生できません'};
+        unavailable: '変換ソフト（ffmpeg）がMacに入っていないため、まだ再生できません',
+        protected: 'この録画はコピー制限（CPRM）で暗号化されているため、再生・変換できません。録画したDVDレコーダー（または対応する再生機）で見る必要があります'};
       j.message = msgs[j.status];
       const waiting = j.status === 'queued' || j.status === 'converting';
       stage.innerHTML = `<div class="msg">${esc(item.name)}<br>${esc(j.message || 'この動画は再生できませんでした')}${j.status === 'converting' && j.pct != null ? `（${j.pct}%）` : ''}
