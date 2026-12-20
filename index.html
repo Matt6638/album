@@ -1994,6 +1994,23 @@ async function openMap(){
    ・2回目を押したまま上下になぞる → 下へなぞると拡大、上へなぞると縮小（指1本で操作できる）
    ・2本指のピンチ、マウスのホイール、＋/－ボタンはこれまでどおり */
 const DT_NEAR = 16;   // ダブルタップで寄る大きさ（施設の名前がわかるくらい）
+/* 宿の印・まとまりへ寄る。1か所の印はその位置へ。まとまりは中の宿が近くに集まっていればその場所へ、
+   離れていれば全部が見える範囲へ（そこでもう一度ダブルタップすると、その宿へ寄る） */
+function zoomToIcon(map, icon, remember){
+  let layer = null;
+  M.cluster.eachLayer(m => { if (m._icon === icon) layer = m; });
+  if (!layer && M.cluster._featureGroup) M.cluster._featureGroup.eachLayer(c => { if (c._icon === icon) layer = c; });
+  if (!layer) return;
+  remember();
+  if (layer.getAllChildMarkers){   // まとまり
+    const b = L.latLngBounds(layer.getAllChildMarkers().map(m => m.getLatLng()));
+    if (map.distance(b.getSouthWest(), b.getNorthEast()) < 1500) map.flyTo(b.getCenter(), DT_NEAR, {duration: 0.6});
+    else map.flyToBounds(b, {padding: [50, 50], maxZoom: DT_NEAR, duration: 0.6});
+  } else {
+    map.flyTo(layer.getLatLng(), Math.max(DT_NEAR, map.getZoom()), {duration: 0.6});
+    if (layer._place) selectStay(layer._place.idx[0], {scrollCard: true, noMove: true});
+  }
+}
 function easyZoom(map){
   const el = map.getContainer();
   let prevView = null;   // ダブルタップで寄る前の見え方
@@ -2005,12 +2022,14 @@ function easyZoom(map){
     pointers.add(e.pointerId);
     if (pointers.size > 1){ zd = null; map.dragging.enable(); return; }   // 2本指（ピンチ）は地図に任せる
     if (e.button && e.button !== 0) return;
-    if (e.target.closest('.leaflet-control, .leaflet-marker-icon, .leaflet-popup')) return;
+    if (e.target.closest('.leaflet-control, .leaflet-popup')) return;
     const now = Date.now();
     if (last && now - last.t < 320 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40){
       const r = el.getBoundingClientRect();
       const pt = L.point(e.clientX - r.left, e.clientY - r.top);
-      zd = {id: e.pointerId, y: e.clientY, x: e.clientX, zoom: map.getZoom(), latlng: map.containerPointToLatLng(pt), pt, moved: false};
+      zd = {id: e.pointerId, y: e.clientY, x: e.clientX, zoom: map.getZoom(), latlng: map.containerPointToLatLng(pt), pt, moved: false,
+            icon: e.target.closest('.leaflet-marker-icon')};   // 宿の印（またはまとまり）の上か
+      clearTimeout(M.ccTimer); M.dtAt = Date.now();   // まとまりの「1回押し」の動きを取り消す
       map.dragging.disable();
       e.preventDefault(); e.stopPropagation();
       try { el.setPointerCapture(e.pointerId); } catch (err) {}
@@ -2031,7 +2050,9 @@ function easyZoom(map){
   const end = e => {
     pointers.delete(e.pointerId);
     if (!zd || e.pointerId !== zd.id) return;
-    if (!zd.moved){   // なぞらずに離した → ダブルタップ
+    if (!zd.moved && zd.icon){   // 宿の印の上でダブルタップ → その宿へピンポイントで寄る
+      zoomToIcon(map, zd.icon, () => { prevView = prevView || {center: map.getCenter(), zoom: map.getZoom()}; });
+    } else if (!zd.moved){   // なぞらずに離した → ダブルタップ
       if (zd.zoom < DT_NEAR - 1){
         // 1回で施設がわかるところまで一気に拡大。元の見え方を覚えておく
         prevView = {center: map.getCenter(), zoom: map.getZoom()};
@@ -2074,8 +2095,17 @@ function renderMapList(){
   });
   if (M.cluster) M.map.removeLayer(M.cluster);
   M.cluster = L.markerClusterGroup({
-    showCoverageOnHover: false, maxClusterRadius: 38, spiderfyOnMaxZoom: true,
+    showCoverageOnHover: false, maxClusterRadius: 38, spiderfyOnMaxZoom: true, zoomToBoundsOnClick: false,
     iconCreateFunction: c => L.divIcon({html: `<span class="mcl">${c.getChildCount()}</span>`, className: '', iconSize: [34, 34]})
+  });
+  // まとまりを1回押したとき：ダブルタップかもしれないので少し待ってから広げる（ダブルタップなら取り消す）
+  M.cluster.on('clusterclick', e => {
+    if (Date.now() - (M.dtAt || 0) < 600) return;
+    clearTimeout(M.ccTimer);
+    M.ccTimer = setTimeout(() => {
+      if (Date.now() - (M.dtAt || 0) < 600) return;
+      if (M.map.getZoom() >= M.map.getMaxZoom() - 0.5) e.layer.spiderfy(); else e.layer.zoomToBounds({padding: [40, 40]});
+    }, 330);
   });
   M.markers = new Map();   // 宿泊の番号 -> 印
   for (const p of places.values()){
