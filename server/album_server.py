@@ -725,7 +725,7 @@ class Stays:
 
     def _address(self, loc):
         """住所から位置。国内（都道府県名を含む）は国土地理院の住所検索、それ以外は OpenStreetMap"""
-        first = loc.split('\n')[0]
+        first = ' '.join(x.strip() for x in loc.split('\n') if x.strip())   # 施設名と住所が別の行のこともある
         hit = [(first.find(p), p) for p in PREFS if p in first]
         if hit:
             i = min(hit)[0]
