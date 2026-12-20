@@ -537,12 +537,12 @@ class Geo:
 
     def lookup(self, lat, lon):
         """{'pref': '沖縄県', 'country': '日本'} / {'country': 'アメリカ合衆国'} / None（調べられなかった）"""
-        k = f'{lat:.2f},{lon:.2f}'
+        k = f"{lat:.2f},{lon:.2f}"   # 外部に送る位置は小数2桁（約1km単位）に丸める
         if k in self.data:
             return self.data[k]
         res = None
         try:
-            j = self._get(f'https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat={lat:.5f}&lon={lon:.5f}')
+            j = self._get(f'https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat={lat:.2f}&lon={lon:.2f}')
             code = str((j.get('results') or {}).get('muniCd') or '')
             if len(code) >= 4 and code[:2].isdigit() and 1 <= int(code[:2]) <= 47:
                 res = {'pref': PREFS[int(code[:2]) - 1], 'country': '日本'}
@@ -555,7 +555,7 @@ class Geo:
                     time.sleep(wait)
                 self.osm_last = time.time()
                 try:
-                    j = self._get(f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.4f}&lon={lon:.4f}&zoom=5&accept-language=ja', ua=True)
+                    j = self._get(f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.2f}&lon={lon:.2f}&zoom=5&accept-language=ja', ua=True)
                 except (OSError, ValueError):
                     return None
             ad = j.get('address') or {}
