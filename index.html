@@ -662,18 +662,33 @@ async function getThumb(item, wanted){
 }
 
 /* サムネイルが一時的に読めなかったとき（通信の切れ・Macの再起動中など）は、間をあけて読み直す */
+/* サムネイルは同時に6枚まで読む（一度に大量に頼むと、ネット越しでは途中で切れやすいため）。
+   読めなかったときは、間をあけて約2分半まで読み直す（Macが動画の変換などで忙しいときも出るように） */
+const thumbGate = {busy: 0, max: 6, q: [],
+  get(){ return new Promise(r => { if (this.busy < this.max){ this.busy++; r(); } else this.q.push(r); }); },
+  put(){ const n = this.q.shift(); if (n) n(); else this.busy = Math.max(0, this.busy - 1); }};
 function retryImg(img, url, onGiveUp){
-  let n = 0;
-  const waits = [800, 2000, 5000, 12000];
+  let n = 0, held = false, guard = null;
+  const waits = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 60000];
+  const release = () => { if (held){ held = false; clearTimeout(guard); thumbGate.put(); } };
+  const load = async src => {
+    await thumbGate.get(); held = true;
+    if (!img.isConnected){ release(); return; }
+    guard = setTimeout(release, 45000);   // 返事が来ないまま画面から消えた時のため
+    img.src = src;
+  };
+  const ok = img.onload;
+  img.onload = e => { release(); if (ok) ok.call(img, e); };
   img.onerror = () => {
+    release();
     if (n < waits.length && img.isConnected){
       const w = waits[n++];
-      setTimeout(() => { if (img.isConnected) img.src = url + (url.includes('?') ? '&' : '?') + 'retry=' + n; }, w);
+      setTimeout(() => { if (img.isConnected) load(url + (url.includes('?') ? '&' : '?') + 'retry=' + n); }, w);
       return;
     }
     onGiveUp();
   };
-  img.src = url;
+  load(url);
 }
 
 /* 画面に入った要素だけ読み込む */

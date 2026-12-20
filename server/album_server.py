@@ -953,7 +953,9 @@ class Converter:
             tmp = out[:-4] + '.part.mp4'
             if self.mode == 'light':
                 hw = has_videotoolbox()   # Mac の動画用ハードウェアで変換（速い）。なければソフトで
-                cmd = ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + [
+                # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない
+                bg = ['/usr/sbin/taskpolicy', '-b'] if os.path.exists('/usr/sbin/taskpolicy') else []
+                cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + [
                        '-i', full, '-map', '0:v:0', '-map', '0:a:0?',
                        '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
                        ['-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else
@@ -1775,7 +1777,28 @@ def main():
     conv = Converter(a.cache)
     light = Converter(a.cache, 'light')
     def warm_light():   # 重い動画の軽い版を、裏で少しずつ作っておく（1本ずつ・優先度低め）
-        time.sleep(30)
+        time.sleep(20)
+        # その前に、まだないサムネイルを作っておく（新しく追加した写真もすぐ一覧に出るように）
+        made = 0
+        for d, dirs, files in os.walk(os.path.abspath(a.root)):
+            dirs[:] = sorted(x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS)
+            for f in sorted(files):
+                k = kind_of(f)
+                if f.startswith('.') or k not in ('image', 'video'):
+                    continue
+                try:
+                    full = os.path.realpath(os.path.join(d, f))
+                    out = cache_path(a.cache, full, THUMB)
+                    if os.path.exists(out) or os.path.exists(out + '.fail'):
+                        continue
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    with thumb_sem:
+                        if make_thumb(full, k, out, THUMB):
+                            made += 1
+                    time.sleep(0.05)
+                except Exception:
+                    pass
+        print(f'サムネイルの準備：{made}件作成', flush=True)
         for d, dirs, files in os.walk(os.path.abspath(a.root)):
             dirs[:] = sorted(x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS)
             for f in sorted(files):
