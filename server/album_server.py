@@ -793,8 +793,6 @@ class Stays:
                 pos, how = self._address(r['_loc']), 'address'
             if not pos:
                 pos, how = self.photo_pos(r['checkin'], r['checkout']), 'photo'
-            if not pos and len(r['name']) >= 3 and not re.fullmatch(r'(宿泊|キャンプ|camp).*', r['name'], re.I):
-                pos, how = self.geo.search(r['name'], 'name'), 'name'
             if pos:
                 r['lat'], r['lng'] = round(pos[0], 5), round(pos[1], 5)
                 r['pos'] = how   # calendar（予定の地図）/ address（住所）/ photo（その夜の写真）/ name（施設名で検索）
@@ -812,6 +810,13 @@ class Stays:
             hit = [k for kc, k in known if len(kc) >= 3 and (c in kc or kc in c)]
             if hit and all(abs(h['lat'] - hit[0]['lat']) < 0.05 and abs(h['lng'] - hit[0]['lng']) < 0.05 for h in hit):
                 r['lat'], r['lng'], r['pos'], r['approx'] = hit[0]['lat'], hit[0]['lng'], 'same', True
+        # それでも分からないものだけ、施設名で検索する（短い名前・ありふれた名前は、同じ名前の別の宿を拾いやすいので使わない）
+        for r in merged:
+            if 'lat' in r or len(core(r['name'])) < 5 or re.match(r'(宿泊|キャンプ|camp)', r['name'], re.I):
+                continue
+            pos = self.geo.search(r['name'], 'name')
+            if pos:
+                r['lat'], r['lng'], r['pos'], r['approx'] = round(pos[0], 5), round(pos[1], 5), 'name', True
         for r in merged:
             r.pop('_loc', None); r.pop('_geo', None)
         return merged

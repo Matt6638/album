@@ -2129,7 +2129,7 @@ async function openMap(){
   if (!M.map){
     $('#map').innerHTML = '';
     // zoomSnap:0 … 指でなぞったときに途中の大きさでも止められるように（ボタンは1段ずつ）
-    M.map = L.map('map', {zoomControl: true, worldCopyJump: true, minZoom: 2, zoomSnap: 0, zoomDelta: 1, wheelPxPerZoomLevel: 90});
+    M.map = L.map('map', {zoomControl: true, worldCopyJump: false, minZoom: 2, zoomSnap: 0, zoomDelta: 1, wheelPxPerZoomLevel: 90});
     easyZoom(M.map);
     M.map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
     L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
@@ -2294,8 +2294,10 @@ function renderMapList(){
   const places = new Map();
   M.list.forEach((s, i) => {
     if (typeof s.lat !== 'number' || typeof s.lng !== 'number') return;
-    const key = s.lat.toFixed(4) + ',' + s.lng.toFixed(4);
-    if (!places.has(key)) places.set(key, {lat: s.lat, lng: s.lng, idx: [], camp: s.kind === 'camp'});
+    // 太平洋の向こう（ハワイ・アメリカなど）は、日本の東側に出す（そのままだと地図の西の端に行ってしまう）
+    const lng = s.lng < -30 ? s.lng + 360 : s.lng;
+    const key = s.lat.toFixed(4) + ',' + lng.toFixed(4);
+    if (!places.has(key)) places.set(key, {lat: s.lat, lng, idx: [], camp: s.kind === 'camp'});
     places.get(key).idx.push(i);
   });
   if (M.cluster) M.map.removeLayer(M.cluster);
