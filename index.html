@@ -899,24 +899,33 @@ async function renderFolder(){
 }
 
 /* ============ アルバム一覧の表示切替：グリッド／リスト／年別／地域別 ============ */
-const VIEWS = [['grid', '▦ グリッド'], ['list', '☰ リスト'], ['year', '年別'], ['region', '地域別']];
-const albumView = () => { const v = localStorage.getItem('albumView') || 'grid'; return v === 'region' && !(lib && lib.type === 'http') ? 'grid' : v; };
+/* まとめ方（すべて／年別／地域別）と見え方（グリッド／リスト）は別々に選べる */
+const GROUPS = [['all', 'すべて'], ['year', '年別'], ['region', '地域別']];
+const LAYOUTS = [['grid', '▦', 'グリッド表示'], ['list', '☰', 'リスト表示']];
+const albumView = () => {   // まとめ方
+  const old = localStorage.getItem('albumView');   // 以前の保存値（grid/list/year/region）も引き継ぐ
+  const v = localStorage.getItem('albumGroup') || (old === 'year' || old === 'region' ? old : 'all');
+  return v === 'region' && !(lib && lib.type === 'http') ? 'all' : v;
+};
+const albumLayout = () => localStorage.getItem('albumLayout') || (localStorage.getItem('albumView') === 'list' ? 'list' : 'grid');
 const REGION_GROUP = ['北海道', '東北', '関東', '中部', '近畿', '中国', '四国', '九州・沖縄'];
 const prefArea = i => i < 1 ? 0 : i < 7 ? 1 : i < 14 ? 2 : i < 23 ? 3 : i < 30 ? 4 : i < 35 ? 5 : i < 39 ? 6 : 7;   // 都道府県コード順の地方
 let PREFS = [];
 
 function viewBar(node, dirs){
   const bar = document.createElement('div'); bar.className = 'vbar';
-  const v = albumView(), views = VIEWS.filter(([k]) => k !== 'region' || (lib && lib.type === 'http'));
+  const v = albumView(), lay = albumLayout(), views = GROUPS.filter(([k]) => k !== 'region' || (lib && lib.type === 'http'));
   bar.innerHTML = `<h2 class="sec">${SERVER ? 'フォルダ' : 'アルバム'}（${dirs.length}）</h2>
     ${dirs.length > 1 ? `<div class="vseg" role="tablist">${views.map(([k, l]) => `<button data-v="${k}" class="${k === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="vseg" role="tablist">${LAYOUTS.map(([k, l, t]) => `<button data-l="${k}" title="${t}" aria-label="${t}" class="${k === lay ? 'on' : ''}">${l}</button>`).join('')}</div>
     <select id="sortSel" title="アルバムの並び順"><option value="auto">自動</option><option value="desc">新しい順</option><option value="asc">古い順</option></select>` : ''}`;
   const sel = bar.querySelector('#sortSel');
   if (sel){
     sel.value = sortOrder();
     sel.onchange = e => { localStorage.setItem('albumSort', e.target.value); scrollPos.set(node.path, 0); renderFolder(); };
   }
-  bar.querySelectorAll('.vseg button').forEach(b => b.onclick = () => { localStorage.setItem('albumView', b.dataset.v); scrollPos.set(node.path, 0); renderFolder(); });
+  bar.querySelectorAll('.vseg button[data-v]').forEach(b => b.onclick = () => { localStorage.setItem('albumGroup', b.dataset.v); scrollPos.set(node.path, 0); renderFolder(); });
+  bar.querySelectorAll('.vseg button[data-l]').forEach(b => b.onclick = () => { localStorage.setItem('albumLayout', b.dataset.l); renderFolder(); });
   return bar;
 }
 
@@ -938,15 +947,15 @@ function groupBlock(title, sub, list, node, opt = {}){
 }
 
 async function renderDirs(node, dirs, token){
-  const v = albumView();
+  const v = albumView(), list = albumLayout() === 'list';
   main.appendChild(viewBar(node, dirs));
-  if (dirs.length < 2 || v === 'grid' || v === 'list'){ main.appendChild(groupBlock(null, '', dirs, node, {list: v === 'list'})); return; }
+  if (dirs.length < 2 || v === 'all'){ main.appendChild(groupBlock(null, '', dirs, node, {list: list && dirs.length > 1})); return; }
   if (v === 'year'){
     const g = new Map();
     for (const d of dirs){ const iso = parseName(d.name).iso; const k = iso ? iso.slice(0, 4) + '年' : '日付なし'; if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
     const keys = [...g.keys()].filter(k => k !== '日付なし');   // 並び順は今の並び順（新しい順／古い順）のまま
     if (g.has('日付なし')) keys.push('日付なし');
-    for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node));
+    for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node, {list}));
     return;
   }
   /* 地域別：サーバーで「手動設定 → 写真の位置情報 → アルバム名の都道府県名」の順に調べる */
@@ -972,7 +981,7 @@ async function renderDirs(node, dirs, token){
     const r = entry.get(k);
     const title = !r ? '地域が未設定' : r.pref || r.country || '海外';
     const sub = !r ? '' : r.pref ? REGION_GROUP[prefArea(PREFS.indexOf(r.pref))] : '海外';
-    main.appendChild(groupBlock(title, sub, g.get(k), node, {region: d => regions[d.name] || null}));
+    main.appendChild(groupBlock(title, sub, g.get(k), node, {list, region: d => regions[d.name] || null}));
   }
   const note = document.createElement('div'); note.className = 'empty'; note.style.padding = '18px 8px';
   note.textContent = '地域のラベルを押すと変更できます。黄色のラベルはアルバム名から推定したものです。'; main.appendChild(note);
