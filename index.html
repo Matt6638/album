@@ -125,6 +125,7 @@ h3.grp:first-of-type{margin-top:6px}
 .vnav{position:absolute;top:50%;transform:translateY(-50%);width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.12);border:0;color:#fff;font-size:26px;cursor:pointer;z-index:3;transition:opacity .3s;display:flex;align-items:center;justify-content:center}
 .vnav:hover{background:rgba(255,255,255,.22)}
 .vnav.prev{left:14px}.vnav.next{right:14px}
+.vnav.end{opacity:.18!important;cursor:default}
 #viewer.idle .vtop,#viewer.idle .vnav{opacity:0;pointer-events:none}
 #viewer.idle{cursor:none}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2b2e34;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:200;box-shadow:0 6px 20px rgba(0,0,0,.4)}
@@ -1574,6 +1575,7 @@ function closeViewerUI(){
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 async function show(){
+  navState();
   const token = ++V.token;
   const item = V.items[V.index];
   clearTimeout(V.timer);
@@ -1660,14 +1662,13 @@ async function show(){
 function dropUrl(){ if (V.url && V.url.startsWith('blob:')) URL.revokeObjectURL(V.url); V.url = null; }
 let preloadImg = null;
 async function preloadNext(){
-  const n = V.items[(V.index + 1) % V.items.length];
-  if (!n) return;
+  const n = V.items[V.index + 1];
   if (lib.type === 'http'){
-    const p = V.items[(V.index - 1 + V.items.length) % V.items.length];   // 次と前を先読み
+    const p = V.items[V.index - 1];   // 次と前を先読み（端では折り返さない）
     preloadImg = [n, p].filter(x => x && x.kind === 'image').map(x => { const im = new Image(); im.src = viewUrl(x); return im; });
     return;
   }
-  if (n.kind !== 'image' || HEIC_EXT.has(extOf(n.name))) return;
+  if (!n || n.kind !== 'image' || HEIC_EXT.has(extOf(n.name))) return;
   try {
     const f = await getFile(n);
     if (preloadImg?._url) URL.revokeObjectURL(preloadImg._url);
@@ -1676,8 +1677,21 @@ async function preloadNext(){
   } catch (e) {}
 }
 const intervalMs = () => (+$('#vInterval').value || 5) * 1000;
-function next(){ V.index = (V.index + 1) % V.items.length; show(); }
-function prev(){ V.index = (V.index - 1 + V.items.length) % V.items.length; show(); }
+/* 最後まで見たら最初に戻らず、そこで止まる（スライドショーも最後で停止） */
+let endToastAt = 0;
+const endToast = msg => { if (Date.now() - endToastAt > 1800){ endToastAt = Date.now(); toast(msg, 1800); } };   // 続けて押しても1つだけ
+function next(){
+  if (V.index >= V.items.length - 1){ if (V.slide) setSlide(false); endToast('最後の写真です'); return; }
+  V.index++; show();
+}
+function prev(){
+  if (V.index <= 0){ endToast('最初の写真です'); return; }
+  V.index--; show();
+}
+function navState(){
+  $('#vPrev').classList.toggle('end', V.index <= 0);
+  $('#vNext').classList.toggle('end', V.index >= V.items.length - 1);
+}
 function setSlide(on){
   V.slide = on;
   $('#vSlide').classList.toggle('on', on);
