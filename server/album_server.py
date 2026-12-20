@@ -367,6 +367,104 @@ class DupIndex:
                     return os.path.relpath(p, root).replace(os.sep, '/')
         return None
 
+# ---- 撮影日時：写真・動画の中の記録（EXIF など）を exiftool で読み、キャッシュする ----
+# 優先順：AppleのCreationDate（iPhoneの動画）→ 写真のDateTimeOriginal → GoProのCreationDate → QuickTimeのCreateDate
+# どれもなければ、ファイルの更新日時で並べる。元のファイルは読むだけ
+TAKEN_TAGS = ['Keys:CreationDate', 'SubSecDateTimeOriginal', 'DateTimeOriginal', 'OffsetTimeOriginal',
+              'GoPro:CreationDate', 'QuickTime:CreateDate']
+
+def _parse_dt(v, off=None):
+    m = re.match(r'^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})(\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?', str(v or ''))
+    if not m or m.group(1) == '0000':
+        return None
+    import datetime as dt
+    tz = m.group(8) or off or '+09:00'       # 時差の記録がなければ日本時間とみなす
+    if tz == 'Z':
+        tz = '+00:00'
+    sign = 1 if tz[0] == '+' else -1
+    tz = tz[1:].replace(':', '')
+    t = dt.datetime(*[int(m.group(i)) for i in range(1, 7)], tzinfo=dt.timezone(sign * dt.timedelta(hours=int(tz[:2]), minutes=int(tz[2:4]))))
+    ms = int(t.timestamp() * 1000)
+    if m.group(7):
+        ms += int(float(m.group(7)) * 1000)
+    return ms
+
+class TakenIndex:
+    def __init__(self, cache_dir):
+        self.path = os.path.join(cache_dir, 'taken.json')
+        self.lock = threading.Lock()
+        try:
+            self.data = json.load(open(self.path, encoding='utf-8'))
+        except (OSError, ValueError):
+            self.data = {}
+        self.dirty = 0
+
+    @staticmethod
+    def key(full, st):
+        return f'{full}|{st.st_size}|{int(st.st_mtime)}'
+
+    def _save(self):
+        tmp = self.path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(self.data, f)
+        os.replace(tmp, self.path)
+        self.dirty = 0
+
+    def read(self, paths, low=False):
+        """[(実パス, stat)] のうち、まだ読んでいないものを exiftool でまとめて読む（low=True は裏で控えめに）"""
+        tool = find_tool('exiftool')
+        todo = [(p, st) for p, st in paths if self.key(p, st) not in self.data]
+        if not todo or not tool:
+            return
+        for i in range(0, len(todo), 200):
+            part = todo[i:i + 200]
+            try:
+                r = subprocess.run([tool, '-j', '-G1', '-fast2', '-api', 'QuickTimeUTC', '-charset', 'filename=utf8']
+                                   + ['-' + t for t in TAKEN_TAGS] + [p for p, _ in part],
+                                   capture_output=True, text=True, timeout=600,
+                                   preexec_fn=(lambda: os.nice(15)) if low else None)
+                rows = json.loads(r.stdout or '[]')
+            except (subprocess.SubprocessError, ValueError, OSError):
+                rows = []
+            got = {}
+            for row in rows:
+                src = row.get('SourceFile')
+                off = row.get('ExifIFD:OffsetTimeOriginal')
+                ms = None
+                for k in ('Keys:CreationDate', 'Composite:SubSecDateTimeOriginal', 'ExifIFD:DateTimeOriginal',
+                          'GoPro:CreationDate', 'QuickTime:CreateDate'):
+                    if row.get(k):
+                        ms = _parse_dt(row[k], off if k.startswith('ExifIFD') else None)
+                        if ms:
+                            break
+                got[src] = ms or 0
+            with self.lock:
+                for p, st in part:
+                    self.data[self.key(p, st)] = got.get(p, 0)
+                self.dirty += len(part)
+                self._save()
+
+    def get(self, full, st):
+        v = self.data.get(self.key(full, st))
+        return v or None
+
+    def warm(self, root):
+        def run():
+            batch = []
+            for d, dirs, files in os.walk(root):
+                dirs[:] = [x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS]
+                for f in files:
+                    if kind_of(f):
+                        p = os.path.realpath(os.path.join(d, f))
+                        try:
+                            batch.append((p, os.stat(p)))
+                        except OSError:
+                            pass
+                if len(batch) >= 200:
+                    self.read(batch, low=True); batch = []
+            self.read(batch, low=True)
+        threading.Thread(target=run, daemon=True).start()
+
 class Converter:
     def __init__(self, cache_dir):
         self.dir = os.path.join(cache_dir, 'conv')
@@ -979,7 +1077,7 @@ class Handler(BaseHTTPRequestHandler):
         full = self.safe_path(rel, root)
         if not full or not os.path.isdir(full):
             return self.send_json({'error': 'フォルダが見つかりません'}, 404)
-        dirs, files = [], []
+        dirs, files, media = [], [], []
         try:
             with os.scandir(full) as it:
                 for e in it:
@@ -992,6 +1090,8 @@ class Handler(BaseHTTPRequestHandler):
                         elif e.is_file(follow_symlinks=False) and file_ok(e.name) and (rel.strip('/') or not self.server.auth):
                             st = e.stat()
                             item = {'name': e.name, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)}
+                            if kind_of(e.name):
+                                media.append((item, os.path.realpath(e.path), st))
                             if ext_of(e.name) in CONV_EXT and self.server.conv:
                                 fp = os.path.realpath(e.path)
                                 self.server.conv.request(fp)
@@ -1001,6 +1101,12 @@ class Handler(BaseHTTPRequestHandler):
                         continue
         except PermissionError:
             return self.send_json({'error': 'このフォルダは開けません（アクセス権がありません）'}, 403)
+        if media and self.server.taken:
+            self.server.taken.read([(p, st) for _, p, st in media])
+            for item, p, st in media:
+                t = self.server.taken.get(p, st)
+                if t:
+                    item['taken'] = t
         self.send_json({'dirs': dirs, 'files': files})
 
     # ---- ファイル送信（動画の途中再生に必要な Range 要求に対応） ----
@@ -1160,6 +1266,8 @@ def main():
     os.makedirs(a.cache, exist_ok=True)
     conv = Converter(a.cache)
     dups = DupIndex()
+    taken = TakenIndex(a.cache)
+    taken.warm(os.path.abspath(a.root))
     conv.scan(os.path.abspath(a.root))
     servers = []
     for host in [h.strip() for h in a.host.split(',') if h.strip()]:   # 例：--host 127.0.0.1,100.x.x.x
@@ -1171,6 +1279,7 @@ def main():
         srv.auth = auth
         srv.conv = conv
         srv.dups = dups
+        srv.taken = taken
         srv.calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)

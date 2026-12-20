@@ -406,6 +406,7 @@ async function listDir(node){
       for (const name of j.dirs) dirs.push({name, path: node.path + '/' + name, ref: sub(name)});
       for (const f of j.files){
         const k = f.conv ? 'video' : kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
+        if (f.taken) it.taken = f.taken;   // 撮影日時（写真・動画の中の記録）
         if (f.conv) it.conv = f.conv;   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
         (k ? media : docs).push(it);
       }
@@ -429,7 +430,9 @@ function sortDirs(dirs){
   if (o === 'auto') o = dirs.filter(d => parseName(d.name).iso).length * 2 >= dirs.length && dirs.length ? 'desc' : 'asc';
   return [...dirs].sort((a, b) => o === 'asc' ? collator.compare(a.name, b.name) : collator.compare(b.name, a.name));
 }
-const sortMedia = media => [...media].sort((a, b) => collator.compare(a.name, b.name));
+/* 写真・動画は撮影順（撮影日時が読めないものはファイルの日時、それもなければ名前順） */
+const mediaTime = m => m.taken || m.mtime || 0;
+const sortMedia = media => [...media].sort((a, b) => (mediaTime(a) && mediaTime(b) ? mediaTime(a) - mediaTime(b) : 0) || collator.compare(a.name, b.name));
 
 function folderMeta(node, depth = 0){
   const key = node.path + '|' + sortOrder();
