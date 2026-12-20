@@ -800,7 +800,7 @@ class Stays:
                 if how in ('name', 'photo'):
                     r['approx'] = True
         # 位置が分からない宿は、同じ宿の別の予定（位置が分かっているもの）から借りる
-        core = lambda n: re.sub(r'[（(][^）)]*[）)]|オートキャンプ場?|キャンプ場?|camp|泊|旅行|トリップ|trip|[\s　・]', '', n, flags=re.I)
+        core = lambda n: re.sub(r'[（(][^）)]*[）)]|オートキャンプ場?|キャンプ場?|camp|泊|旅行|トリップ|trip|xmas|クリスマス|area|温泉|[\s　・]|[\u2460-\u24ff]|[^\w]', '', n, flags=re.I)
         known = [(core(r['name']), r) for r in merged if 'lat' in r]
         for r in merged:
             if 'lat' in r:
