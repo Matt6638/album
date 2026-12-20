@@ -138,6 +138,8 @@ body.selecting .album.sel .cover{outline:3px solid var(--accent);outline-offset:
 dialog#mvDlg,dialog#mkDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(460px,94vw)}
 dialog#mkDlg::backdrop{background:rgba(0,0,0,.6)}
 #mkDlg h3{margin:0 0 12px;font-size:16px}
+#mkDlg select{display:block;width:100%;margin:4px 0 12px;padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:#0f1012;color:var(--text);font-size:16px}
+.mkat{font-size:13px;color:var(--sub);margin-bottom:12px}.mkat b{color:var(--text)}
 #mkDlg label{display:block;font-size:13px;color:var(--sub)}
 #mkDlg input[type=date],#mkDlg input[type=text]{display:block;width:100%;margin-top:4px;padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:#0f1012;color:var(--text);font-size:16px}
 .mkrow{display:flex;gap:10px}.mkrow label{flex:1}
@@ -1016,10 +1018,18 @@ function albumPrefix(from, to){
   if (to && to > from) s += '-' + (to.slice(0, 7) === from.slice(0, 7) ? to.slice(8, 10) : to.slice(5, 7) + to.slice(8, 10));
   return s;
 }
-function makeFolder(node){
+function placeLabel(name){
+  if (/^00[_ ]/.test(name)) return `${name}（家族みんな）`;
+  if (SERVER && SERVER.me && name.replace(/^\d+[_ ]/, '') === SERVER.me.name) return `${name}（自分だけ）`;
+  return name;
+}
+function makeFolder(node, choices){
   const d = $('#mkDlg');
+  const last = localStorage.getItem('albumNewPlace');
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   d.innerHTML = `<h3>新しいアルバム</h3>
+    ${choices ? `<label class="mkp">作る場所<select id="mkPlace">${choices.map(c => `<option value="${esc(c.path)}" ${c.name === last ? 'selected' : ''}>${esc(placeLabel(c.name))}</option>`).join('')}</select></label>`
+      : `<div class="mkat">作る場所：<b>${esc(trail.map(t => t.name).slice(1).join(' › ') || node.name)}</b></div>`}
     <div class="mkrow"><label>はじめの日<input type="date" id="mkFrom" value="${today}"></label>
     <label>おわりの日<input type="date" id="mkTo" value="${today}"></label></div>
     <div class="mkcands" id="mkCands"></div>
@@ -1064,11 +1074,13 @@ function makeFolder(node){
   $('#mkOk').onclick = async () => {
     const n = name();
     if (!n){ $('#mkMsg').textContent = 'タイトルを入れてください'; return; }
+    const target = choices ? choices.find(c => c.path === $('#mkPlace').value) : node;
     try {
-      const j = await postJson('api/mkdir', {path: node.ref, name: n});
+      const j = await postJson('api/mkdir', {path: target.ref, name: n});
       d.close(); listCache.clear(); metaCache.clear();
       toast(`アルバム「${j.name}」を作りました`);
-      renderFolder();
+      if (choices){ localStorage.setItem('albumNewPlace', target.name); goInto(target); }   // 作った場所を開く
+      else renderFolder();
     } catch (e) { $('#mkMsg').textContent = '作れませんでした：' + e.message; }
   };
   upd(); d.showModal(); cands();
@@ -1256,6 +1268,13 @@ async function renderTrash(){
 function folderTools(node, media, dirs, docs = []){
   const w = canWriteHere(node);
   const files = media.length + docs.length;
+  const top = !w && lib && lib.type === 'http' && SERVER && SERVER.auth && node.ref === '' && dirs.length;
+  if (top){   // いちばん上：作る場所（家族みんな・自分・二人 など）を選んで作る
+    const bar = document.createElement('div'); bar.className = 'ftools';
+    bar.innerHTML = '<button class="btn primary" id="fNew">＋ 新しいアルバム</button>';
+    bar.querySelector('#fNew').onclick = () => makeFolder(node, dirs);
+    return bar;
+  }
   if (!w && !files) return null;
   const bar = document.createElement('div'); bar.className = 'ftools';
   bar.innerHTML = `${w ? '<button class="btn primary" id="fAdd">＋ ファイルを追加</button><button class="btn" id="fDir">＋ アルバム</button>' : ''}
