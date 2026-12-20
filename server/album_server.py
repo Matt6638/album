@@ -854,6 +854,102 @@ def has_videotoolbox():
             _vt = False
     return _vt
 
+# ---- GoPro動画の向きの直し ----
+# GoPro は「撮り始めた瞬間」のカメラの向きで、動画に回転の情報（90°・180°）を書き込む。
+# 撮り始めだけ傾いていて、そのあとまっすぐ持った動画は、再生すると横倒し・逆さになる。
+# 動画の中のセンサー記録（重力の向き GRAV）の平均から本当の向きを求め、回転の情報と食い違うものだけ直す。
+# 元の動画は書き換えない（軽い版とサムネイルを、直した向きで作る）
+_GP_SIZES = {'b': 1, 'B': 1, 's': 2, 'S': 2, 'l': 4, 'L': 4, 'f': 4, 'd': 8}
+_GP_FMT = {'b': 'b', 'B': 'B', 's': 'h', 'S': 'H', 'l': 'i', 'L': 'I', 'f': 'f', 'd': 'd'}
+
+def _gpmf_grav(buf):
+    import struct
+    acc = [0.0, 0.0, 0.0]; n = [0]; scal = [None]
+    def walk(b):
+        i = 0
+        while i + 8 <= len(b):
+            key = b[i:i + 4]; typ = chr(b[i + 4]); ss = b[i + 5]; rep_ = struct.unpack('>H', b[i + 6:i + 8])[0]
+            ln = ss * rep_; data = b[i + 8:i + 8 + ln]; i += 8 + ((ln + 3) & ~3)
+            if typ == '\x00':
+                walk(data); continue
+            if typ not in _GP_FMT:
+                continue
+            c = _GP_SIZES[typ]
+            if key == b'SCAL':
+                scal[0] = [struct.unpack('>' + _GP_FMT[typ], data[k:k + c])[0] for k in range(0, len(data) - c + 1, c)]
+            elif key == b'GRAV':
+                per = ss // c
+                vals = [struct.unpack('>' + _GP_FMT[typ], data[k:k + c])[0] for k in range(0, len(data) - c + 1, c)]
+                sc = scal[0] or [1]
+                for st in range(0, len(vals) - per + 1, per):
+                    for a in range(3):
+                        acc[a] += vals[st + a] / (sc[a] if len(sc) > a else sc[0])
+                    n[0] += 1
+    walk(buf)
+    return [x / n[0] for x in acc] if n[0] else None
+
+def video_rotation(full):
+    """動画に書かれた回転（0/90/-90/180）"""
+    probe = find_tool('ffprobe')
+    try:
+        r = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_side_data=rotation',
+                            '-of', 'json', full], capture_output=True, text=True, timeout=60)
+        for st in json.loads(r.stdout or '{}').get('streams', []):
+            for d in st.get('side_data_list', []):
+                if 'rotation' in d:
+                    return int(d['rotation'])
+    except (subprocess.SubprocessError, ValueError, OSError, TypeError):
+        pass
+    return 0
+
+class Orient:
+    """GoPro動画ごとに「直す向き」を調べて覚えておく。直さないものは None"""
+    def __init__(self, cache_dir):
+        self.path = os.path.join(cache_dir, 'orient.json')
+        self.lock = threading.Lock()
+        try:
+            self.data = json.load(open(self.path, encoding='utf-8'))
+        except (OSError, ValueError):
+            self.data = {}
+
+    def fix(self, full):
+        try:
+            st = os.stat(full)
+        except OSError:
+            return None
+        k = f'{full}|{st.st_size}|{int(st.st_mtime)}'
+        if k in self.data:
+            return self.data[k]
+        res = None
+        rot = video_rotation(full)
+        if rot % 360 != 0:   # 回転の情報が書かれている動画だけ確かめる
+            try:
+                probe = find_tool('ffprobe')
+                r = subprocess.run([probe, '-v', 'error', '-show_entries', 'stream=index,codec_tag_string', '-of', 'json', full],
+                                   capture_output=True, text=True, timeout=60)
+                idx = [x['index'] for x in json.loads(r.stdout or '{}').get('streams', []) if x.get('codec_tag_string') == 'gpmd']
+                if idx:
+                    b = subprocess.run([find_tool('ffmpeg'), '-v', 'error', '-i', full, '-map', f'0:{idx[0]}', '-c', 'copy', '-f', 'data', '-'],
+                                       capture_output=True, timeout=300).stdout
+                    g = _gpmf_grav(b)
+                    if g:
+                        x, y = g[0], g[1]
+                        if abs(y) > 0.35 and abs(y) >= abs(x) * 1.7:   # 撮っている間の大半は、縦横どちらかにまっすぐ
+                            want = 0 if y > 0 else 180
+                            if want != rot % 360:
+                                res = want
+            except (subprocess.SubprocessError, ValueError, OSError, TypeError):
+                return None   # 調べられなかったときは保存しない
+        with self.lock:
+            self.data[k] = res
+            tmp = self.path + f'.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        return res
+
+ORIENT = None   # 起動時に作る
+
 # 最後に家族がアプリを使った時刻。動画の軽い版づくりは、使われている間は一時停止して表示を優先する
 ACTIVITY = {'t': 0.0}
 QUIET = 20   # 最後の操作からこの秒数たったら、裏の変換を再開する
@@ -947,9 +1043,10 @@ class Converter:
             if os.path.exists(out):
                 return
             os.makedirs(os.path.dirname(out), exist_ok=True)
+            fix = ORIENT.fix(full) if (self.mode == 'light' and ORIENT) else None
             if self.mode == 'light':
                 info = probe_video(full)
-                if info and info['codec'] == 'h264' and max(info['w'], info['h']) <= 1920 and info['br'] <= 10e6:
+                if fix is None and info and info['codec'] == 'h264' and max(info['w'], info['h']) <= 1920 and info['br'] <= 10e6:
                     open(out[:-4] + '.skip', 'w').close()   # もともと軽いので作らない
                     return
             if self.mode == 'full' and ext_of(full) in ('vro', 'vob') and is_scrambled(full):
@@ -970,9 +1067,11 @@ class Converter:
                 hw = has_videotoolbox()   # Mac の動画用ハードウェアで変換（速い）。なければソフトで
                 # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない
                 bg = ['/usr/sbin/taskpolicy', '-b'] if os.path.exists('/usr/sbin/taskpolicy') else []
-                cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + [
+                turn = '' if fix is None else ('hflip,vflip,' if fix == 180 else '')
+                cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + (
+                       ['-noautorotate'] if fix is not None else []) + [
                        '-i', full, '-map', '0:v:0', '-map', '0:a:0?', '-threads', '2', '-filter_threads', '2',
-                       '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
+                       '-vf', turn + "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
                        ['-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else
                        ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '8M', '-bufsize', '12M']) + [
                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
@@ -1606,6 +1705,8 @@ class Handler(BaseHTTPRequestHandler):
                                 try:
                                     if self.server.light.status(os.path.realpath(e.path))[0] == 'ready':
                                         item['light'] = 1   # 軽い版ができている
+                                    if ORIENT and ORIENT.data.get(f'{os.path.realpath(e.path)}|{st.st_size}|{int(st.st_mtime)}') is not None:
+                                        item['fixrot'] = 1   # 向きを直した動画
                                 except OSError:
                                     pass
                             files.append(item)
@@ -1764,6 +1865,16 @@ def make_thumb(src, kind, out, size=THUMB):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             if r.returncode == 0 and os.path.exists(tmp):
                 shutil.move(tmp, out); return True
+        fix = ORIENT.fix(src) if (kind == 'video' and ORIENT and ext_of(src) not in CONV_EXT) else None
+        if fix is not None and find_tool('ffmpeg'):   # GoProの向きを直す動画
+            tmp = os.path.join(tmpdir, 't.jpg')
+            for ss in ('3', '0'):
+                subprocess.run([find_tool('ffmpeg'), '-nostdin', '-v', 'error', '-noautorotate', '-ss', ss, '-i', src, '-frames:v', '1',
+                                '-vf', ('hflip,vflip,' if fix == 180 else '') + f"scale='if(gt(iw,ih),{size},-2)':'if(gt(iw,ih),-2,{size})'", '-q:v', '4', tmp],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+                if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                    shutil.move(tmp, out); return True
+            return False
         if kind == 'video' and ext_of(src) in CONV_EXT and find_tool('ffmpeg'):
             tmp = os.path.join(tmpdir, 't.jpg')
             for ss in ('8', '0'):
@@ -1804,6 +1915,8 @@ def main():
     auth = Auth(a.users) if a.users else None
     os.makedirs(a.cache, exist_ok=True)
     conv = Converter(a.cache)
+    global ORIENT
+    ORIENT = Orient(a.cache)
     light = Converter(a.cache, 'light')
     def warm_light():   # 重い動画の軽い版を、裏で少しずつ作っておく（1本ずつ・優先度低め）
         time.sleep(20)

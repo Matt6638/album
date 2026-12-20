@@ -497,7 +497,8 @@ async function listDir(node){
         const k = f.conv ? 'video' : kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
         if (f.taken) it.taken = f.taken;   // 撮影日時（写真・動画の中の記録）
         if (f.conv) it.conv = f.conv;
-        if (f.light) it.light = 1;   // ネット越しでも止まりにくい軽い版がある   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
+        if (f.light) it.light = 1;
+        if (f.fixrot) it.fixrot = 1;   // GoProの向きを直した動画（軽い版で見る）   // ネット越しでも止まりにくい軽い版がある   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
         (k ? media : docs).push(it);
       }
     } else {
@@ -1816,10 +1817,23 @@ async function show(){
         } catch (e) {}
         if (token !== V.token) return;
       }
-      useLight = !!item.light && localStorage.getItem('videoQuality') !== 'original';
+      useLight = !!item.light && (item.fixrot || localStorage.getItem('videoQuality') !== 'original');
+      if (item.fixrot && !item.light){
+        // 向きを直した版ができるまで待つ（元の動画のままだと横倒し・逆さに見えるため）
+        stage.innerHTML = '<div class="msg">この動画は撮影中に向きが変わったため、正しい向きに直した版を作っています…</div>';
+        for (;;){
+          await new Promise(r => setTimeout(r, 2000));
+          if (token !== V.token) return;
+          let j = {};
+          try { j = await (await fetch(lightUrl(item) + '?status=1', {cache: 'no-store'})).json(); } catch (e) {}
+          if (j.status === 'ready'){ item.light = 1; useLight = true; stage.innerHTML = ''; break; }
+          if (j.status === 'failed'){ stage.innerHTML = ''; break; }
+          const m = stage.querySelector('.msg'); if (m) m.textContent = `この動画は撮影中に向きが変わったため、正しい向きに直した版を作っています…${j.pct ? `（${j.pct}%）` : ''}`;
+        }
+      }
     }
     v.src = useLight ? lightUrl(item) : V.url;
-    if (lib.type === 'http' && item.light){
+    if (lib.type === 'http' && item.light && !item.fixrot){
       const q = document.createElement('button'); q.className = 'vq';
       q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
       q.title = '押すと切り替わります';
