@@ -2142,7 +2142,8 @@ async function openMap(){
   setTimeout(() => M.map.invalidateSize(), 50);
 }
 /* 地図の拡大・縮小をしやすくする
-   ・ダブルタップ（ダブルクリック）→ その場所を1段拡大
+   ・ダブルタップ → 近くの宿へ寄る（印から外れていても、いちばん近い宿のあたりへ。関係ない場所は拡大しない）
+   ・1回タップ → 印から少し外れていても、近くの印・まとまりを押したことにする
    ・2回目を押したまま上下になぞる → 下へなぞると拡大、上へなぞると縮小（指1本で操作できる）
    ・2本指のピンチ、マウスのホイール、＋/－ボタンはこれまでどおり */
 const DT_NEAR = 16;   // ダブルタップで寄る大きさ（施設の名前がわかるくらい）
@@ -2153,6 +2154,38 @@ function zoomToIcon(map, icon, remember){
   M.cluster.eachLayer(m => { if (m._icon === icon) layer = m; });
   if (!layer && M.cluster._featureGroup) M.cluster._featureGroup.eachLayer(c => { if (c._icon === icon) layer = c; });
   if (!layer) return;
+  zoomToLayer(map, layer, remember);
+}
+/* いま地図に出ている印・まとまりのうち、押した点にいちばん近いもの（画面上で maxPx 以内） */
+function nearLayer(map, pt, maxPx){
+  if (!M.cluster || !M.cluster._featureGroup) return null;
+  let best = null, bd = maxPx;
+  M.cluster._featureGroup.eachLayer(l => {
+    if (!l.getLatLng) return;
+    const d = map.latLngToContainerPoint(l.getLatLng()).distanceTo(pt);
+    if (d <= bd){ bd = d; best = l; }
+  });
+  return best;
+}
+/* 何もないところをダブルタップ → いちばん近い宿と、その近く（30km以内）の宿が全部見えるところへ寄る */
+function gatherNearest(map, pt, remember){
+  if (!M.markers || !M.markers.size) return false;
+  let best = null, bd = Infinity;
+  for (const mk of new Set(M.markers.values())){
+    const d = map.latLngToContainerPoint(mk.getLatLng()).distanceTo(pt);
+    if (d < bd){ bd = d; best = mk; }
+  }
+  if (!best) return false;
+  remember();
+  const c = best.getLatLng();
+  const near = [...new Set(M.markers.values())].map(m => m.getLatLng()).filter(ll => map.distance(c, ll) < 30000);
+  const b = L.latLngBounds(near);
+  if (near.length < 2 || map.distance(b.getSouthWest(), b.getNorthEast()) < 1500) map.flyTo(b.getCenter(), DT_NEAR, {duration: 0.6});
+  else map.flyToBounds(b, {padding: [60, 60], maxZoom: DT_NEAR, duration: 0.6});
+  if (best._place) selectStay(best._place.idx[0], {scrollCard: true, noMove: true});
+  return true;
+}
+function zoomToLayer(map, layer, remember){
   remember();
   if (layer.getAllChildMarkers){   // まとまり
     const b = L.latLngBounds(layer.getAllChildMarkers().map(m => m.getLatLng()));
@@ -2204,11 +2237,17 @@ function easyZoom(map){
     if (!zd || e.pointerId !== zd.id) return;
     if (!zd.moved && zd.icon){   // 宿の印の上でダブルタップ → その宿へピンポイントで寄る
       zoomToIcon(map, zd.icon, () => { prevView = prevView || {center: map.getCenter(), zoom: map.getZoom()}; });
-    } else if (!zd.moved){   // なぞらずに離した → ダブルタップ
-      if (zd.zoom < DT_NEAR - 1){
-        // 1回で施設がわかるところまで一気に拡大。元の見え方を覚えておく
-        prevView = {center: map.getCenter(), zoom: map.getZoom()};
-        map.flyTo(zd.latlng, DT_NEAR, {duration: 0.6});
+    } else if (!zd.moved){   // なぞらずに離した → ダブルタップ（印の上ではない）
+      const keep = () => { prevView = prevView || {center: map.getCenter(), zoom: map.getZoom()}; };
+      // 印から少し外れていても、近く（画面で90px以内）に宿があればその宿へ
+      const near = nearLayer(map, zd.pt, zd.zoom < DT_NEAR - 1 ? 90 : 50);
+      if (near) zoomToLayer(map, near, keep);
+      else if (zd.zoom < DT_NEAR - 1){
+        // 近くに宿がなければ、いちばん近い宿のあたりへ寄る（関係ない場所は拡大しない）
+        if (!gatherNearest(map, zd.pt, keep)){
+          prevView = {center: map.getCenter(), zoom: map.getZoom()};
+          map.flyTo(zd.latlng, DT_NEAR, {duration: 0.6});
+        }
       } else {
         // 拡大した状態でもう一度ダブルタップ → 元の見え方に戻す
         if (prevView) map.flyTo(prevView.center, prevView.zoom, {duration: 0.6});
@@ -2222,6 +2261,11 @@ function easyZoom(map){
   el.addEventListener('pointerup', end, true);
   el.addEventListener('pointercancel', end, true);
   el.addEventListener('dblclick', e => { e.preventDefault(); e.stopPropagation(); }, true);
+  map.on('click', e => {
+    if (Date.now() - (M.dtAt || 0) < 600) return;
+    const near = nearLayer(map, e.containerPoint, 44);
+    if (near) near.fire('click', {latlng: near.getLatLng(), originalEvent: e.originalEvent}, true);
+  });
   el.style.touchAction = 'none';
 }
 /* ---- 宿泊からアルバムを開く：泊まった日付と重なる日付のアルバム（名前の先頭 YYMMDD）を探す ---- */
