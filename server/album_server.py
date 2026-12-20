@@ -298,6 +298,75 @@ class Calendar:
         hits.sort(key=lambda e: (not e['place'], e['start'] != start, e['start']))
         return [{k: v for k, v in e.items() if k != 'cal'} for e in hits[:12]]
 
+# ---- 重複チェック：同じ写真・動画がすでにHDDにあるか ----
+# 指紋 = sha256("大きさ:" + 先頭1MB + 末尾1MB)。アプリ側も同じ計算をして、追加する前に問い合わせる
+FP_CHUNK = 1024 * 1024
+
+def fingerprint(path, size=None):
+    size = os.path.getsize(path) if size is None else size
+    h = hashlib.sha256(f'{size}:'.encode())
+    with open(path, 'rb') as f:
+        h.update(f.read(FP_CHUNK))
+        if size > FP_CHUNK:
+            f.seek(max(FP_CHUNK, size - FP_CHUNK))
+            h.update(f.read(FP_CHUNK))
+    return h.hexdigest()
+
+class DupIndex:
+    """見られるフォルダの中のファイルを大きさで引けるようにし、同じ大きさのものだけ指紋を計算する"""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sizes = {}        # top -> (作った時刻, {大きさ: [実パス]})
+        self.fps = {}          # (実パス, 大きさ, 更新時刻) -> 指紋
+
+    def _sizes(self, root, top):
+        now = time.time()
+        with self.lock:
+            c = self.sizes.get(top)
+            if c and now - c[0] < 60:
+                return c[1]
+        m = {}
+        for d, dirs, files in os.walk(os.path.join(root, top)):
+            dirs[:] = [x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS]
+            for f in files:
+                if f.startswith('.'):
+                    continue
+                p = os.path.join(d, f)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if st.st_size > 0 and not os.path.islink(p):
+                    m.setdefault(st.st_size, []).append(p)
+        with self.lock:
+            self.sizes[top] = (now, m)
+        return m
+
+    def forget(self):
+        with self.lock:
+            self.sizes.clear()
+
+    def find(self, root, tops, size, fp):
+        for top in tops:
+            for p in self._sizes(root, top).get(size, []):
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                k = (p, st.st_size, st.st_mtime)
+                with self.lock:
+                    v = self.fps.get(k)
+                if v is None:
+                    try:
+                        v = fingerprint(p, st.st_size)
+                    except OSError:
+                        continue
+                    with self.lock:
+                        self.fps[k] = v
+                if v == fp:
+                    return os.path.relpath(p, root).replace(os.sep, '/')
+        return None
+
 class Converter:
     def __init__(self, cache_dir):
         self.dir = os.path.join(cache_dir, 'conv')
@@ -520,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_upload(urllib.parse.parse_qs(u.query))
             if path == '/api/mkdir':
                 return self.api_mkdir(self.read_json())
+            if path == '/api/dupcheck':
+                return self.api_dupcheck(self.read_json())
             if path == '/api/trash':
                 return self.api_trash(self.read_json())
             if path == '/api/trash/restore':
@@ -618,7 +689,33 @@ class Handler(BaseHTTPRequestHandler):
                 raise
             return self.send_json({'error': '保存できませんでした（' + type(e).__name__ + '）'}, 500)
         st = os.stat(os.path.join(d, final))
+        self.server.dups.forget()
         self.send_json({'ok': True, 'name': final, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)})
+
+    def api_dupcheck(self, body):
+        """追加しようとしている写真・動画が、見られるフォルダの中にすでにあるか（他の人の個人フォルダは調べない）"""
+        a = self.server.auth
+        uid = self.current_user() if a else None
+        if a and not uid:
+            return self.send_json({'error': 'ログインしてください'}, 401)
+        root = os.path.realpath(self.server.root)
+        if not os.path.isdir(root):
+            return self.send_json({'error': 'HDDが見つかりません'}, 503)
+        if a:
+            tops = [t for t in a.folders(uid) if os.path.isdir(os.path.join(root, t))]
+        else:
+            tops = [x for x in os.listdir(root) if not x.startswith('.') and x not in SKIP_DIRS and os.path.isdir(os.path.join(root, x))]
+        items = body.get('files') or []
+        if not isinstance(items, list) or len(items) > 5000:
+            return self.send_json({'error': '件数が多すぎます'}, 400)
+        out = []
+        for it in items:
+            try:
+                size, fp = int(it.get('size')), str(it.get('fp', ''))
+            except (TypeError, ValueError):
+                out.append(None); continue
+            out.append(self.server.dups.find(root, tops, size, fp) if re.match(r'^[0-9a-f]{64}$', fp) else None)
+        self.send_json({'found': out})
 
     def api_mkdir(self, body):
         d, err = self.write_dir(str(body.get('path', '')))
@@ -1062,6 +1159,7 @@ def main():
     auth = Auth(a.users) if a.users else None
     os.makedirs(a.cache, exist_ok=True)
     conv = Converter(a.cache)
+    dups = DupIndex()
     conv.scan(os.path.abspath(a.root))
     servers = []
     for host in [h.strip() for h in a.host.split(',') if h.strip()]:   # 例：--host 127.0.0.1,100.x.x.x
@@ -1072,6 +1170,7 @@ def main():
         srv.cache = a.cache
         srv.auth = auth
         srv.conv = conv
+        srv.dups = dups
         srv.calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)
