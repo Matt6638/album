@@ -12,6 +12,7 @@
   python3 album_server.py --root "/Volumes/Family_ハードディスク" --app ./app --port 8787
 """
 import argparse, hashlib, hmac, json, mimetypes, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
+import urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 IMG_EXT = {'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'heif'}
@@ -392,13 +393,14 @@ def _parse_dt(v, off=None):
 
 class TakenIndex:
     def __init__(self, cache_dir):
-        self.path = os.path.join(cache_dir, 'taken.json')
+        self.path = os.path.join(cache_dir, 'media-info.json')   # 値は [撮影日時ms or 0, 緯度, 経度]
         self.lock = threading.Lock()
         try:
             self.data = json.load(open(self.path, encoding='utf-8'))
         except (OSError, ValueError):
             self.data = {}
         self.dirty = 0
+        self.geo = None
 
     @staticmethod
     def key(full, st):
@@ -421,7 +423,7 @@ class TakenIndex:
             part = todo[i:i + 200]
             try:
                 r = subprocess.run([tool, '-j', '-G1', '-api', 'QuickTimeUTC', '-charset', 'filename=utf8']
-                                   + ['-' + t for t in TAKEN_TAGS] + [p for p, _ in part],
+                                   + ['-' + t for t in TAKEN_TAGS] + ['-GPSLatitude#', '-GPSLongitude#'] + [p for p, _ in part],
                                    capture_output=True, text=True, timeout=600,
                                    preexec_fn=(lambda: os.nice(15)) if low else None)
                 rows = json.loads(r.stdout or '[]')
@@ -438,16 +440,22 @@ class TakenIndex:
                         ms = _parse_dt(row[k], off if k.startswith('ExifIFD') else None)
                         if ms:
                             break
-                got[src] = ms or 0
+                lat, lon = row.get('Composite:GPSLatitude'), row.get('Composite:GPSLongitude')
+                ok = isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and (lat or lon)
+                got[src] = [ms or 0, lat if ok else None, lon if ok else None]
             with self.lock:
                 for p, st in part:
-                    self.data[self.key(p, st)] = got.get(p, 0)
+                    self.data[self.key(p, st)] = got.get(p, [0, None, None])
                 self.dirty += len(part)
                 self._save()
 
     def get(self, full, st):
         v = self.data.get(self.key(full, st))
-        return v or None
+        return (v[0] if isinstance(v, list) else v) or None
+
+    def gps(self, full, st):
+        v = self.data.get(self.key(full, st))
+        return (v[1], v[2]) if isinstance(v, list) and v[1] is not None else None
 
     def warm(self, root):
         def run():
@@ -464,7 +472,136 @@ class TakenIndex:
                 if len(batch) >= 200:
                     self.read(batch, low=True); batch = []
             self.read(batch, low=True)
+            if self.geo:   # 撮影日時・位置情報を読み終えたら、アルバムの地域も先に調べておく
+                for top in sorted(os.listdir(root)):
+                    tp = os.path.join(root, top)
+                    if top.startswith('.') or not os.path.isdir(tp):
+                        continue
+                    for n in sorted(os.listdir(tp)):
+                        if not n.startswith('.') and os.path.isdir(os.path.join(tp, n)):
+                            try:
+                                album_region(os.path.join(tp, n), n, self, self.geo)
+                            except Exception:
+                                pass
         threading.Thread(target=run, daemon=True).start()
+
+# ---- 地域：写真の位置情報 → 都道府県（国土地理院の逆ジオコーダ）。海外は国名（OpenStreetMap Nominatim）----
+PREFS = ['北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県', '茨城県', '栃木県', '群馬県', '埼玉県',
+         '千葉県', '東京都', '神奈川県', '新潟県', '富山県', '石川県', '福井県', '山梨県', '長野県', '岐阜県', '静岡県',
+         '愛知県', '三重県', '滋賀県', '京都府', '大阪府', '兵庫県', '奈良県', '和歌山県', '鳥取県', '島根県', '岡山県',
+         '広島県', '山口県', '徳島県', '香川県', '愛媛県', '高知県', '福岡県', '佐賀県', '長崎県', '熊本県', '大分県',
+         '宮崎県', '鹿児島県', '沖縄県']   # 順番は都道府県コード（01〜47）の順
+META_NAME = '.album-meta.json'   # アルバムごとの手動設定（地域）。隠しファイルなので一覧には出ない
+
+def pref_from_title(title):
+    """アルバム名に都道府県名（「沖縄」「京都」のように県・府・都を省いた形も）が入っていれば、それを返す"""
+    for p in PREFS:
+        if p in title:
+            return p
+    for p in PREFS:
+        base = p if p == '北海道' else p[:-1]
+        i = title.find(base)
+        while i >= 0:
+            if not (base == '京都' and i > 0 and title[i - 1] == '東'):   # 「東京都」の「京都」は除く
+                return p
+            i = title.find(base, i + 1)
+    return None
+
+class Geo:
+    def __init__(self, cache_dir):
+        self.path = os.path.join(cache_dir, 'geo.json')
+        self.lock = threading.Lock()
+        self.osm_lock = threading.Lock()
+        self.osm_last = 0.0
+        try:
+            self.data = json.load(open(self.path, encoding='utf-8'))
+        except (OSError, ValueError):
+            self.data = {}
+
+    def _get(self, url, ua=False):
+        req = urllib.request.Request(url, headers={'User-Agent': 'FamilyAlbumServer/1.0 (pru.atsu@gmail.com)'} if ua else {})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode('utf-8'))
+
+    def lookup(self, lat, lon):
+        """{'pref': '沖縄県', 'country': '日本'} / {'country': 'アメリカ合衆国'} / None（調べられなかった）"""
+        k = f'{lat:.2f},{lon:.2f}'
+        if k in self.data:
+            return self.data[k]
+        res = None
+        try:
+            j = self._get(f'https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat={lat:.5f}&lon={lon:.5f}')
+            code = str((j.get('results') or {}).get('muniCd') or '')
+            if len(code) >= 4 and code[:2].isdigit() and 1 <= int(code[:2]) <= 47:
+                res = {'pref': PREFS[int(code[:2]) - 1], 'country': '日本'}
+        except (OSError, ValueError):
+            return None   # 通信できないときは保存しない（次回また調べる）
+        if not res:   # 国内の住所にならない地点（海外・海の上など）
+            with self.osm_lock:   # Nominatim の利用条件：1秒に1回まで
+                wait = 1.1 - (time.time() - self.osm_last)
+                if wait > 0:
+                    time.sleep(wait)
+                self.osm_last = time.time()
+                try:
+                    j = self._get(f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.4f}&lon={lon:.4f}&zoom=5&accept-language=ja', ua=True)
+                except (OSError, ValueError):
+                    return None
+            ad = j.get('address') or {}
+            if ad.get('country_code') == 'jp':
+                name = ad.get('province') or ad.get('state') or ''
+                res = {'pref': name, 'country': '日本'} if name in PREFS else {'country': '日本'}
+            elif ad.get('country'):
+                res = {'country': ad['country']}
+            else:
+                res = {}
+        with self.lock:
+            self.data[k] = res
+            tmp = self.path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        return res
+
+def album_region(full, name, tk, geo):
+    """アルバムの地域。手動設定 → 写真の位置情報 → アルバム名の都道府県名 の順。わからなければ None"""
+    try:
+        meta = json.load(open(os.path.join(full, META_NAME), encoding='utf-8'))
+        r = meta.get('region')
+        if isinstance(r, dict) and (r.get('pref') or r.get('country')):
+            return {'pref': r.get('pref') or '', 'country': r.get('country') or '', 'source': 'manual'}
+    except (OSError, ValueError, AttributeError):
+        pass
+    pts = []
+    if tk:
+        files = []
+        for d, dirs, fs in os.walk(full):
+            dirs[:] = [x for x in dirs if not x.startswith('.')] if d.count(os.sep) - full.count(os.sep) < 2 else []
+            files += [os.path.join(d, f) for f in fs if not f.startswith('.') and kind_of(f)]
+        stats = []
+        for f in files:
+            try:
+                stats.append((os.path.realpath(f), os.stat(f)))
+            except OSError:
+                pass
+        tk.read(stats)
+        pts = [g for g in (tk.gps(p, st) for p, st in stats) if g]
+    if pts and geo:
+        step = max(1, len(pts) // 7)
+        votes = {}
+        for lat, lon in pts[::step][:7]:
+            r = geo.lookup(lat, lon)
+            if r and (r.get('pref') or r.get('country')):
+                key = (r.get('pref') or '', r.get('country') or '')
+                votes[key] = votes.get(key, 0) + 1
+        if votes:
+            (pref, country), _ = max(votes.items(), key=lambda kv: kv[1])
+            return {'pref': pref, 'country': country, 'source': 'gps'}
+    title = re.sub(r'^\d{6}(-\d{2,4})?_', '', name)
+    p = pref_from_title(title)
+    if p:
+        return {'pref': p, 'country': '日本', 'source': 'name'}
+    return None
+
 
 class Converter:
     def __init__(self, cache_dir):
@@ -700,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_move(self.read_json())
             if path == '/api/rename':
                 return self.api_rename(self.read_json())
+            if path == '/api/region':
+                return self.api_set_region(self.read_json())
         except (BrokenPipeError, ConnectionResetError):
             return
         if not a or path not in ('/api/login', '/api/setup', '/api/logout'):
@@ -1043,6 +1182,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_trash_list()
             if path == '/api/places':
                 return self.api_places(q)
+            if path == '/api/regions':
+                rel = q.get('path', [''])[0]
+                if not self.allowed(rel):
+                    return self.send_json({'error': 'ログインしてください'}, 401)
+                return self.api_regions(rel)
             if path.startswith('/trashthumb/'):
                 tid = path.split('/', 2)[2]
                 for t, m in self.trash_items():
@@ -1069,6 +1213,58 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(self.safe_path(rel, self.server.app), head, media=False)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    # ---- 地域（アルバム一覧の「地域別」表示） ----
+    def api_regions(self, rel):
+        root = self.server.root
+        full = self.safe_path(rel, root)
+        if not full or not os.path.isdir(full):
+            return self.send_json({'error': 'フォルダが見つかりません'}, 404)
+        out = {}
+        try:
+            names = [e.name for e in os.scandir(full) if e.is_dir(follow_symlinks=False) and not e.name.startswith('.') and e.name not in SKIP_DIRS]
+        except OSError:
+            names = []
+        for n in names:
+            if not rel.strip('/') and not self.allowed(n):
+                continue
+            r = album_region(os.path.join(full, n), n, self.server.taken, self.server.geo)
+            if r:
+                out[n] = r
+        self.send_json({'regions': out, 'prefs': PREFS})
+
+    def api_set_region(self, body):
+        full, err = self.item_path(body.get('path', ''))
+        if err:
+            return self.send_json({'error': err[1]}, err[0])
+        if not os.path.isdir(full):
+            return self.send_json({'error': 'アルバム（フォルダ）ではありません'}, 400)
+        pref = str(body.get('pref') or '')
+        country = str(body.get('country') or '').strip()[:40]
+        if pref and pref not in PREFS:
+            return self.send_json({'error': '都道府県名が正しくありません'}, 400)
+        mp = os.path.join(full, META_NAME)
+        try:
+            meta = json.load(open(mp, encoding='utf-8'))
+            if not isinstance(meta, dict):
+                meta = {}
+        except (OSError, ValueError):
+            meta = {}
+        if pref or country:
+            meta['region'] = {'pref': pref, 'country': '日本' if pref else country}
+        else:
+            meta.pop('region', None)   # 「自動に戻す」
+        try:
+            if meta:
+                tmp = mp + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(meta, f, ensure_ascii=False)
+                os.replace(tmp, mp)
+            elif os.path.exists(mp):
+                os.remove(mp)
+        except OSError as e:
+            return self.send_json({'error': '保存できませんでした（' + type(e).__name__ + '）'}, 500)
+        self.send_json({'ok': True})
 
     # ---- フォルダ一覧 ----
     def api_list(self, rel):
@@ -1268,6 +1464,8 @@ def main():
     conv = Converter(a.cache)
     dups = DupIndex()
     taken = TakenIndex(a.cache)
+    geo = Geo(a.cache)
+    taken.geo = geo
     taken.warm(os.path.abspath(a.root))
     conv.scan(os.path.abspath(a.root))
     servers = []
@@ -1281,6 +1479,7 @@ def main():
         srv.conv = conv
         srv.dups = dups
         srv.taken = taken
+        srv.geo = geo
         srv.calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)

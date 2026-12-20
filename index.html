@@ -36,6 +36,35 @@ h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;lett
 .loading,.empty{color:var(--sub);padding:40px 8px;text-align:center}
 .errbox{background:#2a1d1d;border:1px solid #4a2a2a;border-radius:10px;padding:16px;margin:20px 0;line-height:1.7}
 /* アルバム一覧 */
+/* アルバム一覧の表示切替（グリッド／リスト／年別／地域別） */
+.vbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:20px 4px 12px}
+.vbar h2.sec{margin:0;flex:1 1 auto}
+.vseg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel2)}
+.vseg button{background:none;border:0;color:var(--sub);font-size:13px;font-weight:600;padding:7px 11px;cursor:pointer;white-space:nowrap}
+.vseg button+button{border-left:1px solid var(--line)}
+.vseg button.on{background:#1f3a8a;color:#fff}
+.vbar select{background:var(--panel2);border:1px solid var(--line);color:var(--text);font-size:13px;padding:7px 8px;border-radius:10px}
+h3.grp{font-size:15px;font-weight:700;margin:26px 4px 10px;display:flex;align-items:baseline;gap:8px}
+h3.grp small{font-size:12px;color:var(--sub);font-weight:600}
+h3.grp:first-of-type{margin-top:6px}
+.albums.list{grid-template-columns:1fr;gap:6px}
+.albums.list .album{flex-direction:row;align-items:center;gap:12px;padding:6px;border-radius:12px;background:var(--panel)}
+.albums.list .album .cover{width:64px;flex:none;border-radius:9px}
+.albums.list .album .cover .fold{font-size:22px}
+.albums.list .album .cover .hb{display:none}
+.albums.list .album .info{min-width:0;flex:1}
+.albums.list .album .t{margin-top:0;font-size:14.5px}
+.albums.list .album .h{display:none}
+.album .rg{display:inline-block;margin-top:4px;font-size:11.5px;color:#c9d6ff;background:rgba(31,58,138,.35);border:1px solid #2c4a9a;border-radius:9px;padding:1px 8px;cursor:pointer}
+.album .rg.guess{color:#e6d3a3;background:rgba(120,90,20,.3);border-color:#7a6224}
+@media (max-width:640px){.vseg button{padding:7px 9px;font-size:12.5px}}
+#rgDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(420px,94vw)}
+#rgDlg::backdrop{background:rgba(0,0,0,.6)}
+#rgDlg h3{margin:0 0 6px;font-size:16px}
+#rgDlg .rgnow{font-size:12.5px;color:var(--sub);margin-bottom:12px;line-height:1.6}
+#rgDlg label{display:block;font-size:13px;color:var(--sub);margin-top:8px}
+#rgDlg select,#rgDlg input{display:block;width:100%;margin-top:4px;padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:#0f1012;color:var(--text);font-size:16px}
+#rgDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
 .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:22px 18px}
 .album{cursor:pointer;text-align:left;background:none;border:0;color:inherit;padding:0;display:flex;flex-direction:column;align-self:start;width:100%}
 .album .cover{aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--panel);position:relative;box-shadow:0 1px 0 #ffffff08 inset}
@@ -209,11 +238,6 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
   <button id="backBtn" class="navbtn" title="ひとつ前のフォルダへ" hidden>‹ 戻る</button>
   <button id="homeBtn" class="navbtn" title="いちばん上のフォルダ一覧へ" hidden>⌂ トップ</button>
   <nav id="crumbs"></nav>
-  <select id="sortSel" class="btn hide-sm" title="アルバムの並び順" hidden>
-    <option value="auto">自動</option>
-    <option value="desc">新しい順</option>
-    <option value="asc">古い順</option>
-  </select>
   <button id="slideAllBtn" class="btn" title="スライドショー" hidden>▶<span class="lbl"> スライドショー</span></button>
   <button id="mapBtn" class="btn" title="宿泊したホテル・施設の地図">🗾<span class="lbl"> 地図</span></button>
 </header>
@@ -265,6 +289,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
 <div id="selbar" hidden></div>
 <dialog id="mvDlg"></dialog>
 <dialog id="mkDlg"></dialog>
+<dialog id="rgDlg"></dialog>
 <input type="file" id="stayInput" accept=".json,application/json" hidden>
 
 <script>
@@ -594,7 +619,7 @@ let trail = [];            // ルートから現在までのノード列
 
 function setHeaderForHome(){
   crumbs.innerHTML = `<span class="cur">${SERVER ? '家族ファイル' : 'フォトアルバム'}</span>`;
-  $('#sortSel').hidden = true; $('#slideAllBtn').hidden = true;
+  $('#slideAllBtn').hidden = true;
   updateNav();
 }
 
@@ -844,7 +869,6 @@ async function renderFolder(){
   }
   if (token !== renderToken) return;
   const dirs = sortDirs(listing.dirs), media = sortMedia(listing.media), docs = sortMedia(listing.docs || []);
-  $('#sortSel').hidden = dirs.length < 2; $('#sortSel').value = sortOrder();
   $('#slideAllBtn').hidden = media.length === 0;
   $('#slideAllBtn').onclick = () => openViewer(media, 0, true);
 
@@ -855,12 +879,8 @@ async function renderFolder(){
   if (!dirs.length && !media.length && !docs.length){
     main.insertAdjacentHTML('beforeend', '<div class="empty">このフォルダにはファイルもフォルダもありません。</div>'); return;
   }
-  if (dirs.length){
-    const h = document.createElement('h2'); h.className = 'sec'; h.textContent = `${SERVER ? 'フォルダ' : 'アルバム'}（${dirs.length}）`; main.appendChild(h);
-    const wrap = document.createElement('div'); wrap.className = 'albums'; main.appendChild(wrap);
-    const w = canWriteHere(node);
-    for (const d of dirs){ const c = albumCard(d); if (w) selectable(c, d, 'dir', () => goInto(d)); wrap.appendChild(c); }
-  }
+  if (dirs.length) await renderDirs(node, dirs, token);
+  if (token !== renderToken) return;
   if (media.length){
     const p = media.filter(m => m.kind === 'image').length, v = media.length - p;
     const h = document.createElement('h2'); h.className = 'sec';
@@ -878,15 +898,124 @@ async function renderFolder(){
   requestAnimationFrame(() => window.scrollTo(0, y));
 }
 
-function albumCard(d){
+/* ============ アルバム一覧の表示切替：グリッド／リスト／年別／地域別 ============ */
+const VIEWS = [['grid', '▦ グリッド'], ['list', '☰ リスト'], ['year', '年別'], ['region', '地域別']];
+const albumView = () => { const v = localStorage.getItem('albumView') || 'grid'; return v === 'region' && !(lib && lib.type === 'http') ? 'grid' : v; };
+const REGION_GROUP = ['北海道', '東北', '関東', '中部', '近畿', '中国', '四国', '九州・沖縄'];
+const prefArea = i => i < 1 ? 0 : i < 7 ? 1 : i < 14 ? 2 : i < 23 ? 3 : i < 30 ? 4 : i < 35 ? 5 : i < 39 ? 6 : 7;   // 都道府県コード順の地方
+let PREFS = [];
+
+function viewBar(node, dirs){
+  const bar = document.createElement('div'); bar.className = 'vbar';
+  const v = albumView(), views = VIEWS.filter(([k]) => k !== 'region' || (lib && lib.type === 'http'));
+  bar.innerHTML = `<h2 class="sec">${SERVER ? 'フォルダ' : 'アルバム'}（${dirs.length}）</h2>
+    ${dirs.length > 1 ? `<div class="vseg" role="tablist">${views.map(([k, l]) => `<button data-v="${k}" class="${k === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <select id="sortSel" title="アルバムの並び順"><option value="auto">自動</option><option value="desc">新しい順</option><option value="asc">古い順</option></select>` : ''}`;
+  const sel = bar.querySelector('#sortSel');
+  if (sel){
+    sel.value = sortOrder();
+    sel.onchange = e => { localStorage.setItem('albumSort', e.target.value); scrollPos.set(node.path, 0); renderFolder(); };
+  }
+  bar.querySelectorAll('.vseg button').forEach(b => b.onclick = () => { localStorage.setItem('albumView', b.dataset.v); scrollPos.set(node.path, 0); renderFolder(); });
+  return bar;
+}
+
+function groupBlock(title, sub, list, node, opt = {}){
+  const frag = document.createDocumentFragment();
+  if (title !== null){
+    const h = document.createElement('h3'); h.className = 'grp';
+    h.innerHTML = `${esc(title)} <small>${esc(sub ? sub + '・' : '')}${list.length}件</small>`; frag.appendChild(h);
+  }
+  const wrap = document.createElement('div'); wrap.className = 'albums' + (opt.list ? ' list' : '');
+  const w = canWriteHere(node);
+  for (const d of list){
+    const c = albumCard(d, opt.region ? opt.region(d) : undefined);
+    if (w) selectable(c, d, 'dir', () => goInto(d));
+    wrap.appendChild(c);
+  }
+  frag.appendChild(wrap);
+  return frag;
+}
+
+async function renderDirs(node, dirs, token){
+  const v = albumView();
+  main.appendChild(viewBar(node, dirs));
+  if (dirs.length < 2 || v === 'grid' || v === 'list'){ main.appendChild(groupBlock(null, '', dirs, node, {list: v === 'list'})); return; }
+  if (v === 'year'){
+    const g = new Map();
+    for (const d of dirs){ const iso = parseName(d.name).iso; const k = iso ? iso.slice(0, 4) + '年' : '日付なし'; if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
+    const keys = [...g.keys()].filter(k => k !== '日付なし');   // 並び順は今の並び順（新しい順／古い順）のまま
+    if (g.has('日付なし')) keys.push('日付なし');
+    for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node));
+    return;
+  }
+  /* 地域別：サーバーで「手動設定 → 写真の位置情報 → アルバム名の都道府県名」の順に調べる */
+  const ph = document.createElement('div'); ph.className = 'loading'; ph.textContent = '地域を調べています…（はじめは少し時間がかかります）'; main.appendChild(ph);
+  let regions = {};
+  try {
+    const r = await fetch('api/regions?path=' + encodeURIComponent(node.ref), {cache: 'no-store'});
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+    regions = j.regions || {}; PREFS = j.prefs || PREFS;
+  } catch (e) { if (token !== renderToken) return; ph.textContent = '地域を読み込めませんでした（' + e.message + '）'; return; }
+  if (token !== renderToken) return;
+  ph.remove();
+  const g = new Map();
+  const keyOf = r => !r ? '\uffff未設定' : r.pref ? String(PREFS.indexOf(r.pref)).padStart(2, '0') + r.pref : '\ufff0' + (r.country || '海外');
+  for (const d of dirs){ const k = keyOf(regions[d.name]); if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
+  for (const k of [...g.keys()].sort()){
+    const r = regions[g.get(k)[0].name];
+    const title = !r ? '地域が未設定' : r.pref || r.country || '海外';
+    const sub = !r ? '' : r.pref ? REGION_GROUP[prefArea(PREFS.indexOf(r.pref))] : '海外';
+    main.appendChild(groupBlock(title, sub, g.get(k), node, {region: d => regions[d.name] || null}));
+  }
+  const note = document.createElement('div'); note.className = 'empty'; note.style.padding = '18px 8px';
+  note.textContent = '地域のラベルを押すと変更できます。黄色のラベルはアルバム名から推定したものです。'; main.appendChild(note);
+}
+
+const SRC_LABEL = {gps: '写真の位置情報から', name: 'アルバム名から推定', manual: '手動で設定'};
+function regionPill(el, d, r){
+  const b = document.createElement('span'); b.className = 'rg' + (r && r.source === 'name' ? ' guess' : '');
+  b.textContent = '📍 ' + (r ? (r.pref || r.country || '海外') : '地域を設定');
+  b.onclick = e => { e.stopPropagation(); editRegion(d, r); };
+  el.querySelector('.info').appendChild(b);
+}
+
+function editRegion(d, r){
+  if (!(current && canWriteHere(current))){ toast('このアルバムの地域は変更できません'); return; }
+  const dlg = $('#rgDlg');
+  const isAbroad = r && !r.pref && r.country && r.country !== '日本';
+  dlg.innerHTML = `<h3>地域を設定</h3>
+    <div class="rgnow">${esc(parseName(d.name).title || d.name)}<br>今：${r ? esc((r.pref || r.country) + '（' + SRC_LABEL[r.source] + '）') : '未設定'}</div>
+    <label>都道府県<select id="rgPref"><option value="">（海外のときは選ばない）</option>${PREFS.map(p => `<option ${r && r.pref === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+    <label>海外の国名<input id="rgCountry" type="text" placeholder="例：韓国" value="${isAbroad ? esc(r.country) : ''}"></label>
+    <div id="rgMsg" class="amsg"></div>
+    <div class="row">${r && r.source === 'manual' ? '<button class="btn" id="rgAuto">自動に戻す</button>' : ''}<button class="btn" id="rgNo">やめる</button><button class="btn primary" id="rgOk">保存</button></div>`;
+  const save = async (pref, country) => {
+    try { await postJson('api/region', {path: d.ref, pref, country}); dlg.close(); toast('地域を保存しました'); renderFolder(); }
+    catch (e) { $('#rgMsg').textContent = e.message; }
+  };
+  $('#rgPref').onchange = () => { if ($('#rgPref').value) $('#rgCountry').value = ''; };
+  $('#rgCountry').oninput = () => { if ($('#rgCountry').value.trim()) $('#rgPref').value = ''; };
+  $('#rgNo').onclick = () => dlg.close();
+  $('#rgOk').onclick = () => {
+    const pref = $('#rgPref').value, country = $('#rgCountry').value.trim();
+    if (!pref && !country){ $('#rgMsg').textContent = '都道府県を選ぶか、国名を入れてください'; return; }
+    save(pref, pref ? '' : country);
+  };
+  if ($('#rgAuto')) $('#rgAuto').onclick = () => save('', '');
+  dlg.showModal();
+}
+
+function albumCard(d, region){
   const {title, date, iso, isoEnd} = parseName(d.name);
   const stays = iso ? staysOn(iso, isoEnd) : [];
   const labels = stays.map(stayLabel);
   const el = document.createElement('button'); el.className = 'album';
   el.title = labels.length ? '' : d.name;
   el.innerHTML = `<div class="cover"><div class="fold">▢</div>${labels.length ? '<span class="hb">🏨 宿泊</span>' : ''}</div>
-    <div class="t">${esc(title || date)}</div>${title && date ? `<div class="d">${esc(date)}</div>` : ''}<div class="s">　</div>
-    ${labels.length ? `<div class="h">${labels.map(l => '🏨 ' + esc(l)).join('<br>')}</div>` : ''}`;
+    <div class="info"><div class="t">${esc(title || date)}</div>${title && date ? `<div class="d">${esc(date)}</div>` : ''}<div class="s">　</div>
+    ${labels.length ? `<div class="h">${labels.map(l => '🏨 ' + esc(l)).join('<br>')}</div>` : ''}</div>`;
+  if (region !== undefined) regionPill(el, d, region);
   if (labels.length) el.dataset.stay = labels.join('\n');
   el.onclick = () => goInto(d);
   observe(el, async () => {
@@ -1347,7 +1476,6 @@ function folderTools(node, media, dirs, docs = []){
   return bar;
 }
 
-$('#sortSel').onchange = e => { localStorage.setItem('albumSort', e.target.value); if (current){ scrollPos.set(current.path, 0); renderFolder(); } };
 $('#homeBtn').onclick = () => {
   if (trail.length > 1) history.go(-(trail.length - 1));   // いちばん上のフォルダ一覧へ
   else if (trail.length === 1) history.go(-1);              // ホーム画面へ
