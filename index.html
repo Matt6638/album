@@ -637,6 +637,21 @@ async function getThumb(item, wanted){
   return p;
 }
 
+/* サムネイルが一時的に読めなかったとき（通信の切れ・Macの再起動中など）は、間をあけて読み直す */
+function retryImg(img, url, onGiveUp){
+  let n = 0;
+  const waits = [800, 2000, 5000, 12000];
+  img.onerror = () => {
+    if (n < waits.length && img.isConnected){
+      const w = waits[n++];
+      setTimeout(() => { if (img.isConnected) img.src = url + (url.includes('?') ? '&' : '?') + 'retry=' + n; }, w);
+      return;
+    }
+    onGiveUp();
+  };
+  img.src = url;
+}
+
 /* 画面に入った要素だけ読み込む */
 const visible = new WeakMap();
 const io = new IntersectionObserver(entries => {
@@ -649,6 +664,15 @@ const io = new IntersectionObserver(entries => {
   }
 }, {rootMargin: '600px 0px'});
 function observe(el, loader){ el._load = loader; io.observe(el); }
+function reloadFailedThumbs(){
+  document.querySelectorAll('.tile').forEach(el => {
+    if (!el._thumbFailed || !el._load) return;
+    el._thumbFailed = false; el.querySelector('.ph')?.remove();
+    el._load().catch(() => {});
+  });
+}
+window.addEventListener('online', reloadFailedThumbs);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadFailedThumbs(); });
 const wantedFn = el => () => el.isConnected && visible.get(el) !== false;
 
 /* ============ 画面表示 ============ */
@@ -1153,8 +1177,8 @@ function albumCard(d, region){
       const img = new Image(); img.alt = '';
       const cv = el.querySelector('.cover');
       img.onload = () => { img.classList.add('ok'); cv.querySelector('.fold')?.remove(); };
-      img.onerror = () => img.remove();
-      img.src = t.url; cv.appendChild(img);
+      cv.appendChild(img);
+      retryImg(img, t.url, () => img.remove());
     }
   });
   return el;
@@ -1190,9 +1214,12 @@ function mediaTile(m, onOpen){
     try {
       const t = await getThumb(m, wantedFn(el));
       const img = new Image(); img.alt = ''; img.onload = () => img.classList.add('ok');
-      img.onerror = () => { img.remove(); el.insertAdjacentHTML('afterbegin', `<div class="ph"><b>${m.kind === 'video' ? '▶' : '▢'}</b>${esc(m.name)}</div>`); };
-      img.src = t.url;
       el.prepend(img);
+      retryImg(img, t.url, () => {
+        img.remove();
+        el.insertAdjacentHTML('afterbegin', `<div class="ph"><b>${m.kind === 'video' ? '▶' : '▢'}</b>${esc(m.name)}</div>`);
+        el._thumbFailed = true;
+      });
       if (m.kind === 'video' && t.dur) el.querySelector('.badge').textContent = '▶ ' + fmtDur(t.dur);
     } catch (e) {
       if (e.message === 'cancelled') throw e;     // 画面外に出たので後で再試行
