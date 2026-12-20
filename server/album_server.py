@@ -203,8 +203,9 @@ def is_scrambled(path):
 
 # ---- 予定（iCloudカレンダーの公開リンク）から、日付に合う場所の候補を出す ----
 # 設定は users.json と同じ場所の calendars.json（GitHubには載せない）：
-#   {"user": "u1", "urls": ["https://p..-caldav.icloud.com/published/2/..."]}
-# 使えるのは "user" に書いた人だけ（その人の予定なので）。読むだけで、カレンダーは変更しない
+#   {"calendars": [{"name": "share", "url": "https://p..-caldav.icloud.com/published/2/...", "users": ["u1", "u2"]}]}
+# カレンダーごとに、候補を見られる人を決める。読むだけで、カレンダーは変更しない
+# （古い形 {"user": "u1", "urls": [...]} も読める）
 import datetime as _dt
 import urllib.request as _ur
 
@@ -238,15 +239,22 @@ class Calendar:
             d = d + _dt.timedelta(hours=9)       # 日本時間にそろえる
         return d.date(), False
 
+    def calendars(self):
+        c = self.conf() or {}
+        if c.get('calendars'):
+            return [x for x in c['calendars'] if x.get('url')]
+        return [{'name': '', 'url': u, 'users': [c.get('user')]} for u in c.get('urls', [])]
+
     def events(self):
-        c = self.conf()
-        if not c or not c.get('urls'):
+        cals = self.calendars()
+        if not cals:
             return []
         with self.lock:
             if time.time() - self.cache[0] < 600:
                 return self.cache[1]
             out = []
-            for url in c['urls']:
+            for cal in cals:
+                url = cal['url']
                 try:
                     with _ur.urlopen(url, timeout=20) as r:
                         text = r.read().decode('utf-8', 'replace')
@@ -263,7 +271,7 @@ class Calendar:
                             if allday and e > s:
                                 e = e - _dt.timedelta(days=1)   # 終日の終わりの日は「次の日」で書かれている
                             loc = self._unesc(ev.get('LOCATION', '')).strip()
-                            out.append({'title': self._unesc(ev.get('SUMMARY', '')).strip(),
+                            out.append({'cal': url, 'title': self._unesc(ev.get('SUMMARY', '')).strip(),
                                         'place': loc.split('\n')[0].strip(), 'start': s.isoformat(),
                                         'end': max(s, e).isoformat()})
                         ev = None
@@ -283,12 +291,12 @@ class Calendar:
             return out
 
     def find(self, uid, start, end):
-        c = self.conf()
-        if not c or c.get('user') != uid:
+        mine = {c['url'] for c in self.calendars() if uid in (c.get('users') or [])}
+        if not mine:
             return None
-        hits = [e for e in self.events() if e['start'] <= end and e['end'] >= start and (e['place'] or e['title'])]
+        hits = [e for e in self.events() if e['cal'] in mine and e['start'] <= end and e['end'] >= start and (e['place'] or e['title'])]
         hits.sort(key=lambda e: (not e['place'], e['start'] != start, e['start']))
-        return hits[:12]
+        return [{k: v for k, v in e.items() if k != 'cal'} for e in hits[:12]]
 
 class Converter:
     def __init__(self, cache_dir):
