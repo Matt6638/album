@@ -36,6 +36,18 @@ h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;lett
 .loading,.empty{color:var(--sub);padding:40px 8px;text-align:center}
 .errbox{background:#2a1d1d;border:1px solid #4a2a2a;border-radius:10px;padding:16px;margin:20px 0;line-height:1.7}
 /* アルバム一覧 */
+/* 地域が未設定のアルバムを、見た人がその場で県に振り分ける */
+.qa{display:flex;flex-direction:column;gap:6px;min-width:0}
+.qbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.qbar select{flex:1 1 140px;min-width:0;background:#0f1012;border:1px solid #2c4a9a;color:var(--text);font-size:14px;padding:8px 8px;border-radius:9px}
+.qbar .qc{background:rgba(31,58,138,.35);border:1px solid #2c4a9a;color:#c9d6ff;font-size:12.5px;font-weight:600;padding:6px 10px;border-radius:14px;cursor:pointer}
+.albums.list .qa{flex-direction:row;align-items:center;gap:8px;background:var(--panel);border-radius:12px;padding-right:8px}
+.albums.list .qa .album{flex:1;min-width:0;background:none}
+.albums.list .qa .qbar{flex:0 1 230px;justify-content:flex-end}
+@media (max-width:640px){.albums.list .qa{flex-direction:column;align-items:stretch;padding:0 0 8px}.albums.list .qa .qbar{flex:none;padding:0 8px}}
+.qa.gone{opacity:0;transform:scale(.96);transition:opacity .25s,transform .25s}
+.grp-hint{font-size:12.5px;color:var(--sub);margin:-4px 4px 10px}
+.toast .undo{margin-left:12px;background:none;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:8px;padding:2px 10px;font-size:13px;cursor:pointer}
 /* アルバム一覧の表示切替（グリッド／リスト／年別／地域別） */
 .vbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:20px 4px 12px}
 .vbar h2.sec{margin:0;flex:1 1 auto}
@@ -312,8 +324,12 @@ function kindOf(n){
   if (VID_EXT.has(e)) return 'video';
   return null;
 }
-function toast(msg, ms=3000){
+function toast(msg, ms=3000, action){
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+  if (action){   // 「元に戻す」などのボタン付き
+    const b = document.createElement('button'); b.className = 'undo'; b.textContent = action.label;
+    b.onclick = () => { t.remove(); action.run(); }; t.appendChild(b); t.style.pointerEvents = 'auto';
+  }
   document.body.appendChild(t); setTimeout(() => t.remove(), ms);
 }
 function fmtDur(s){
@@ -935,12 +951,14 @@ function groupBlock(title, sub, list, node, opt = {}){
     const h = document.createElement('h3'); h.className = 'grp';
     h.innerHTML = `${esc(title)} <small>${esc(sub ? sub + '・' : '')}${list.length}件</small>`; frag.appendChild(h);
   }
+  if (opt.hint){ const p = document.createElement('div'); p.className = 'grp-hint'; p.textContent = opt.hint; frag.appendChild(p); }
   const wrap = document.createElement('div'); wrap.className = 'albums' + (opt.list ? ' list' : '');
   const w = canWriteHere(node);
   for (const d of list){
-    const c = albumCard(d, opt.region ? opt.region(d) : undefined);
+    const c = albumCard(d, opt.quick ? undefined : opt.region ? opt.region(d) : undefined);
     if (w) selectable(c, d, 'dir', () => goInto(d));
-    wrap.appendChild(c);
+    if (opt.quick){ const q = document.createElement('div'); q.className = 'qa'; q.appendChild(c); q.appendChild(quickBar(d, q)); wrap.appendChild(q); }
+    else wrap.appendChild(c);
   }
   frag.appendChild(wrap);
   return frag;
@@ -981,7 +999,9 @@ async function renderDirs(node, dirs, token){
     const r = entry.get(k);
     const title = !r ? '地域が未設定' : r.pref || r.country || '海外';
     const sub = !r ? '' : r.pref ? REGION_GROUP[prefArea(PREFS.indexOf(r.pref))] : '海外';
-    main.appendChild(groupBlock(title, sub, g.get(k), node, {list, region: d => regions[d.name] || null}));
+    const quick = !r && canWriteHere(node);   // 未設定のアルバムは、その場で県を選んで振り分けられる
+    main.appendChild(groupBlock(title, sub, g.get(k), node, {list, region: d => regions[d.name] || null, quick,
+      hint: quick ? '県を選ぶと、その県へすぐ移ります（よく使う県はボタンで1タップ）' : ''}));
   }
   const note = document.createElement('div'); note.className = 'empty'; note.style.padding = '18px 8px';
   note.textContent = '地域のラベルを押すと変更できます。黄色のラベルはアルバム名から推定したものです。'; main.appendChild(note);
@@ -996,6 +1016,41 @@ function regionPill(el, d, r){
   el.querySelector('.info').appendChild(b);
 }
 
+/* ---- 未設定のアルバムを県に振り分ける（地域別表示の「地域が未設定」） ---- */
+const recentPrefs = () => { try { return JSON.parse(localStorage.getItem('regionRecent') || '[]').filter(p => PREFS.includes(p)); } catch (e) { return []; } };
+function rememberPref(p){
+  const a = [p, ...recentPrefs().filter(x => x !== p)].slice(0, 6);
+  try { localStorage.setItem('regionRecent', JSON.stringify(a)); } catch (e) {}
+}
+function quickBar(d, box){
+  const bar = document.createElement('div'); bar.className = 'qbar';
+  const rec = recentPrefs();
+  const groups = REGION_GROUP.map((name, gi) => `<optgroup label="${name}">${PREFS.filter((p, i) => prefArea(i) === gi).map(p => `<option>${p}</option>`).join('')}</optgroup>`).join('');
+  bar.innerHTML = rec.slice(0, 3).map(p => `<button class="qc" data-p="${esc(p)}">${esc(p)}</button>`).join('') +
+    `<select aria-label="県を選ぶ"><option value="">県を選ぶ…</option>${rec.length ? `<optgroup label="最近選んだ県">${rec.map(p => `<option>${esc(p)}</option>`).join('')}</optgroup>` : ''}${groups}<option value="__abroad">海外（国名を入れる）…</option></select>`;
+  const sel = bar.querySelector('select');
+  const assign = async (pref, country) => {
+    const y = window.scrollY;
+    try { await postJson('api/region', {path: d.ref, pref, country}); }
+    catch (e) { toast('保存できませんでした：' + e.message); sel.value = ''; return; }
+    if (pref) rememberPref(pref);
+    box.classList.add('gone');
+    const name = parseName(d.name).title || d.name;
+    toast(`「${name}」を${pref || country}に入れました`, 5000, {label: '元に戻す', run: async () => {
+      try { await postJson('api/region', {path: d.ref, pref: '', country: ''}); scrollPos.set(current.path, window.scrollY); renderFolder(); }
+      catch (e) { toast('元に戻せませんでした：' + e.message); }
+    }});
+    setTimeout(() => { scrollPos.set(current.path, y); renderFolder(); }, 280);
+  };
+  bar.querySelectorAll('.qc').forEach(b => b.onclick = e => { e.stopPropagation(); assign(b.dataset.p, ''); });
+  sel.onclick = e => e.stopPropagation();
+  sel.onchange = () => {
+    if (sel.value === '__abroad'){ sel.value = ''; editRegion(d, null); return; }
+    if (sel.value) assign(sel.value, '');
+  };
+  return bar;
+}
+
 function editRegion(d, r){
   if (!(current && canWriteHere(current))){ toast('このアルバムの地域は変更できません'); return; }
   const dlg = $('#rgDlg');
@@ -1007,7 +1062,7 @@ function editRegion(d, r){
     <div id="rgMsg" class="amsg"></div>
     <div class="row">${r && (r.source === 'manual' || r.source === 'lookup') ? '<button class="btn" id="rgAuto">自動に戻す</button>' : ''}<button class="btn" id="rgNo">やめる</button><button class="btn primary" id="rgOk">保存</button></div>`;
   const save = async (pref, country) => {
-    try { await postJson('api/region', {path: d.ref, pref, country}); dlg.close(); toast('地域を保存しました'); renderFolder(); }
+    try { await postJson('api/region', {path: d.ref, pref, country}); dlg.close(); toast('地域を保存しました'); if (pref) rememberPref(pref); scrollPos.set(current.path, window.scrollY); renderFolder(); }
     catch (e) { $('#rgMsg').textContent = e.message; }
   };
   $('#rgPref').onchange = () => { if ($('#rgPref').value) $('#rgCountry').value = ''; };
