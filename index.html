@@ -642,10 +642,10 @@ function setHeaderForHome(){
 
 function stayBoxHtml(){
   if (STAYS && STAYS.auto){   // サーバーがカレンダーから自動で作った宿泊データ
-    const noPos = STAYS.stays.filter(s => typeof s.lat !== 'number').length, approx = STAYS.stays.filter(s => s.approx).length;
+    const noPos = STAYS.stays.filter(s => typeof s.lat !== 'number').length, approx = STAYS.stays.filter(s => s.pos === 'name').length, byPhoto = STAYS.stays.filter(s => s.pos === 'photo').length;
     return `
     <div class="staybox">
-      <div class="nm"><b>宿泊データ</b>　${STAYS.stays.length}件（${esc(STAYS.minDate)}〜${esc(STAYS.maxDate)}）<small>カレンダー${STAYS.calendars && STAYS.calendars.length ? '「' + esc(STAYS.calendars.join('・')) + '」' : ''}から自動で作成・位置も自動（${esc(fmtDate(STAYS.importedAt))} 更新）${noPos ? `・位置が分からないもの ${noPos}件` : ''}${approx ? `・施設名から位置を推定 ${approx}件` : ''}</small></div>
+      <div class="nm"><b>宿泊データ</b>　${STAYS.stays.length}件（${esc(STAYS.minDate)}〜${esc(STAYS.maxDate)}）<small>カレンダー${STAYS.calendars && STAYS.calendars.length ? '「' + esc(STAYS.calendars.join('・')) + '」' : ''}から自動で作成・位置も自動（${esc(fmtDate(STAYS.importedAt))} 更新）${noPos ? `・位置が分からないもの ${noPos}件` : ''}${byPhoto ? `・その夜の写真の位置を使用 ${byPhoto}件` : ''}${approx ? `・施設名から位置を推定 ${approx}件` : ''}</small></div>
       <button class="btn primary" id="homeMap">🗾 宿泊マップ</button>
       <button class="btn" id="stayRefresh" title="カレンダーを読み直します">↻ 今すぐ更新</button>
     </div>`;
@@ -1995,7 +1995,7 @@ function renderMapList(){
   for (const p of places.values()){
     const mk = L.marker([p.lat, p.lng], {icon: pinIcon(p.camp, false), riseOnHover: true});
     mk._place = p;
-    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].approx ? '（位置は施設名から推定）' : ''));
+    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].pos === 'photo' ? '（位置はその夜の写真から）' : M.list[i].approx ? '（位置は施設名から推定）' : ''));
     mk.bindTooltip(esc(lines.join('\n')), {direction: 'top', offset: [0, -10], className: 'stay-tip'});
     mk.on('click', () => { selectStay(p.idx[0], {scrollCard: true, fromMarker: true}); mk.openTooltip(); });
     p.idx.forEach(i => M.markers.set(i, mk));

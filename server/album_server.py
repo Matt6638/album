@@ -546,11 +546,12 @@ class Geo:
             return json.loads(r.read().decode('utf-8'))
 
     def search(self, q, how):
-        """住所や施設名から [緯度, 経度]。how='gsi'（国土地理院の住所検索）/'osm'（OpenStreetMap）。見つからなければ None"""
+        """住所や施設名から [緯度, 経度]。how='gsi'（国土地理院の住所検索）/'osm'（OpenStreetMap の住所）/'name'（OpenStreetMap で施設名）。
+        施設名は宿泊・キャンプ施設として登録されたものだけを使い、同じ名前が離れた場所に複数あるときは「分からない」とする"""
         q = (q or '').strip()[:200]
         if not q:
             return None
-        k = how + ':' + q
+        k = ('osm2' if how == 'osm' else how) + ':' + q
         if k in self.data:
             v = self.data[k]
             return v or None
@@ -564,8 +565,12 @@ class Geo:
                     if wait > 0:
                         time.sleep(wait)
                     self.osm_last = time.time()
-                    j = self._get('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=ja&q=' + urllib.parse.quote(q), ua=True)
-                res = [float(j[0]['lat']), float(j[0]['lon'])] if j else []
+                    j = self._get('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&accept-language=ja&q=' + urllib.parse.quote(q), ua=True)
+                if how == 'name':
+                    j = [x for x in j if x.get('category') in ('tourism', 'leisure') or x.get('type') in ('hotel', 'guest_house', 'camp_site', 'hostel', 'motel', 'resort', 'chalet')]
+                pts = [(float(x['lat']), float(x['lon'])) for x in j]
+                far = len(pts) > 1 and (abs(pts[0][0] - pts[1][0]) > 0.3 or abs(pts[0][1] - pts[1][1]) > 0.3)
+                res = list(pts[0]) if pts and not far else []   # 離れた候補が複数 → どれか分からない
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None   # 通信できないときは保存しない（次回また調べる）
         with self.lock:
@@ -686,7 +691,7 @@ def stay_name(title, loc):
     t = re.sub(r'^.*?宿泊[:：]\s*', '', title) if re.search(r'宿泊[:：]', title) else title
     t = t.replace('\n', ' ')
     t = re.split(r'\s*(?:\d{1,2}[:：]\d{2}|予約済|現地決済|チェックイン|check ?in|MAP\s|【)', t, flags=re.I)[0]
-    t = re.sub(r'\d泊(\d日)?|\s(in|IN)\d*$', ' ', t)   # 「2泊3日」「in」などの書き込みを除く
+    t = re.sub(r'\d泊(\d日)?|\s(in|IN)\d*$|\s宿泊$', ' ', t)   # 「2泊3日」「in」などの書き込みを除く
     t = re.sub(r'[\s　]+', ' ', t).strip(' 　（(')
     place = _place_part(loc) if loc else ''
     if place and (not t or re.match(r'(宿泊|キャンプ|camp|泊)', t, re.I)):
@@ -694,8 +699,8 @@ def stay_name(title, loc):
     return t or title.strip()
 
 class Stays:
-    def __init__(self, cal, geo):
-        self.cal, self.geo = cal, geo
+    def __init__(self, cal, geo, taken=None):
+        self.cal, self.geo, self.taken = cal, geo, taken
         self.lock = threading.Lock()
         self.cache = {}   # カレンダーの組 -> (作った時刻, データ)
 
@@ -711,6 +716,23 @@ class Stays:
             if r:
                 return r
         return self.geo.search(first, 'osm')
+
+    def photo_pos(self, checkin, checkout):
+        """泊まった夜（チェックイン日15時〜チェックアウト日10時）に撮った写真・動画の位置の真ん中。
+        写真がまとまっていないとき（移動中など）は使わない"""
+        tk = self.taken
+        if not tk:
+            return None
+        jst = _dt.timezone(_dt.timedelta(hours=9))
+        a = _dt.datetime.combine(_dt.date.fromisoformat(checkin), _dt.time(15), jst).timestamp() * 1000
+        b = _dt.datetime.combine(_dt.date.fromisoformat(checkout), _dt.time(10), jst).timestamp() * 1000
+        pts = [(v[1], v[2]) for v in list(tk.data.values()) if isinstance(v, list) and v[1] is not None and v[0] and a <= v[0] <= b]
+        if not pts:
+            return None
+        lat = sorted(p[0] for p in pts)[len(pts) // 2]
+        lng = sorted(p[1] for p in pts)[len(pts) // 2]
+        near = sum(1 for p in pts if abs(p[0] - lat) < 0.2 and abs(p[1] - lng) < 0.2)
+        return [lat, lng] if near * 3 >= len(pts) * 2 else None   # 3分の2以上が近くに集まっているとき
 
     def build(self, urls):
         today = _dt.date.today().isoformat()
@@ -749,12 +771,15 @@ class Stays:
                 pos, how = r['_geo'], 'calendar'
             elif r['_loc']:
                 pos, how = self._address(r['_loc']), 'address'
+            if not pos:
+                pos, how = self.photo_pos(r['checkin'], r['checkout']), 'photo'
             if not pos and len(r['name']) >= 3 and not re.fullmatch(r'(宿泊|キャンプ|camp).*', r['name'], re.I):
-                pos, how = self.geo.search(r['name'], 'osm'), 'name'
+                pos, how = self.geo.search(r['name'], 'name'), 'name'
             if pos:
                 r['lat'], r['lng'] = round(pos[0], 5), round(pos[1], 5)
-                if how == 'name':
-                    r['approx'] = True   # 施設名で探した位置（推定）
+                r['pos'] = how   # calendar（予定の地図）/ address（住所）/ photo（その夜の写真）/ name（施設名で検索）
+                if how in ('name', 'photo'):
+                    r['approx'] = True
             del r['_loc'], r['_geo']
         return merged
 
@@ -1647,7 +1672,7 @@ def main():
     geo = Geo(a.cache)
     taken.geo = geo
     calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
-    stays = Stays(calendar, geo) if calendar else None
+    stays = Stays(calendar, geo, taken) if calendar else None
     if stays:
         def warm_stays():   # 起動しておいて、宿泊データを先に作っておく（位置の検索に少し時間がかかるため）
             time.sleep(5)
