@@ -301,7 +301,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
     <button id="mAll" class="btn">海外も表示</button>
     <button id="mListBtn" class="btn">☰ リスト</button>
     <span id="mCount"></span>
-    <span class="mhint"><span class="touch">ダブルタップで拡大／2回目を押したまま下へなぞると拡大・上へなぞると縮小</span><span class="mouse">ダブルクリックで拡大／2回目を押したまま下へドラッグで拡大・上へで縮小（ホイールでも可）</span></span>
+    <span class="mhint"><span class="touch">ダブルタップで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へなぞると拡大・上へなぞると縮小</span><span class="mouse">ダブルクリックで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へドラッグで拡大・上へで縮小（ホイールでも可）</span></span>
   </div>
   <div id="mWrap"><div id="map"></div><div id="mList" hidden></div></div>
   <div id="mCards"></div>
@@ -1993,8 +1993,10 @@ async function openMap(){
    ・ダブルタップ（ダブルクリック）→ その場所を1段拡大
    ・2回目を押したまま上下になぞる → 下へなぞると拡大、上へなぞると縮小（指1本で操作できる）
    ・2本指のピンチ、マウスのホイール、＋/－ボタンはこれまでどおり */
+const DT_NEAR = 16;   // ダブルタップで寄る大きさ（施設の名前がわかるくらい）
 function easyZoom(map){
   const el = map.getContainer();
+  let prevView = null;   // ダブルタップで寄る前の見え方
   map.doubleClickZoom.disable();   // ダブルタップはここで扱う（二重に拡大しないように）
   const pointers = new Set();
   let last = null;      // 前のタップ {t, x, y}
@@ -2029,8 +2031,17 @@ function easyZoom(map){
   const end = e => {
     pointers.delete(e.pointerId);
     if (!zd || e.pointerId !== zd.id) return;
-    if (!zd.moved){   // なぞらずに離した → ダブルタップとして1段拡大
-      map.setZoomAround(zd.pt, Math.min(map.getMaxZoom(), Math.round(zd.zoom) + 1));
+    if (!zd.moved){   // なぞらずに離した → ダブルタップ
+      if (zd.zoom < DT_NEAR - 1){
+        // 1回で施設がわかるところまで一気に拡大。元の見え方を覚えておく
+        prevView = {center: map.getCenter(), zoom: map.getZoom()};
+        map.flyTo(zd.latlng, DT_NEAR, {duration: 0.6});
+      } else {
+        // 拡大した状態でもう一度ダブルタップ → 元の見え方に戻す
+        if (prevView) map.flyTo(prevView.center, prevView.zoom, {duration: 0.6});
+        else map.flyTo(zd.latlng, Math.max(map.getMinZoom(), 6), {duration: 0.6});
+        prevView = null;
+      }
     }
     zd = null; map.dragging.enable();
     e.preventDefault(); e.stopPropagation();
