@@ -2318,7 +2318,7 @@ function renderMapList(){
   for (const p of places.values()){
     const mk = L.marker([p.lat, p.lng], {icon: pinIcon(p.camp, false), riseOnHover: true});
     mk._place = p;
-    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].pos === 'photo' ? '（位置はその夜の写真から）' : M.list[i].pos === 'same' ? '（位置は同じ宿の別の予定から）' : M.list[i].approx ? '（位置は施設名から推定）' : ''));
+    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].pos === 'photo' ? '（位置はその夜の写真から）' : M.list[i].pos === 'same' ? '（位置は同じ宿の別の予定から）' : M.list[i].pos === 'area' ? '（宿名が予定に無いため、位置は市・町まで）' : M.list[i].approx ? '（位置は施設名から推定）' : ''));
     mk.bindTooltip(esc(lines.join('\n')), {direction: 'top', offset: [0, -10], className: 'stay-tip'});
     mk.on('click', () => {
       selectStay(p.idx[0], {scrollCard: true, fromMarker: true}); mk.openTooltip();

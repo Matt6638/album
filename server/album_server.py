@@ -719,8 +719,9 @@ def stay_name(title, loc):
     return t or title.strip()
 
 class Stays:
-    def __init__(self, cal, geo, taken=None):
+    def __init__(self, cal, geo, taken=None, fix_path=None):
         self.cal, self.geo, self.taken = cal, geo, taken
+        self.fix_path = fix_path
         self.lock = threading.Lock()
         self.cache = {}   # カレンダーの組 -> (作った時刻, データ)
 
@@ -785,9 +786,38 @@ class Stays:
             if p and p['checkin'] == r['checkin'] and p['checkout'] == r['checkout'] and (p['_loc'] or '') == (r['_loc'] or '') and r['_loc']:
                 continue   # 同じ宿の予定が2つ入っているとき
             merged.append(r)
+        # 手で確かめた補足（stay-fixes.json：予定に場所が無い宿の住所、予定の名前の打ち間違い、拾えなかった宿泊）
+        fixes = {}
+        try:
+            fixes = json.load(open(self.fix_path, encoding='utf-8')) if self.fix_path else {}
+        except (OSError, ValueError):
+            fixes = {}
+        for fx in fixes.get('fix', []):
+            for r in merged:
+                if r['checkin'] == fx.get('checkin') and fx.get('match', '') in r['name']:
+                    if fx.get('name'): r['name'] = fx['name']
+                    r['_fix'] = fx
+        for fx in fixes.get('add', []):
+            if fx.get('checkin', '') > today or any(r['checkin'] == fx['checkin'] and r['name'] == fx.get('name') for r in merged):
+                continue
+            merged.append({'checkin': fx['checkin'], 'checkout': fx.get('checkout') or fx['checkin'], 'name': fx.get('name', ''),
+                           'kind': fx.get('kind', 'hotel'), '_loc': '', '_geo': None, '_fix': fx})
+        merged.sort(key=lambda r: (r['checkin'], r['name']))
         for r in merged:
             pos, how = None, None
-            if r['_geo']:
+            fx = r.get('_fix')
+            if fx and (fx.get('address') or fx.get('q')):
+                a = fx.get('address') or ''
+                if any(p in a for p in PREFS):
+                    pos = self.geo.search(re.sub(r'[\s　,，、]+', '', a), 'gsi')
+                if not pos:
+                    pos = self.geo.search(fx.get('q') or a, 'osm')
+                how = 'area' if fx.get('area') else 'lookup'
+                if fx.get('note'):
+                    r['note'] = fx['note']
+            if pos:
+                pass
+            elif r['_geo']:
                 pos, how = r['_geo'], 'calendar'
             elif r['_loc']:
                 pos, how = self._address(r['_loc']), 'address'
@@ -795,8 +825,8 @@ class Stays:
                 pos, how = self.photo_pos(r['checkin'], r['checkout']), 'photo'
             if pos:
                 r['lat'], r['lng'] = round(pos[0], 5), round(pos[1], 5)
-                r['pos'] = how   # calendar（予定の地図）/ address（住所）/ photo（その夜の写真）/ name（施設名で検索）
-                if how in ('name', 'photo'):
+                r['pos'] = how   # lookup（住所を調べて登録）/ area（町・市までしか分からない）も   # calendar（予定の地図）/ address（住所）/ photo（その夜の写真）/ name（施設名で検索）
+                if how in ('name', 'photo', 'area'):
                     r['approx'] = True
         # 位置が分からない宿は、同じ宿の別の予定（位置が分かっているもの）から借りる
         core = lambda n: re.sub(r'[（(][^）)]*[）)]|オートキャンプ場?|キャンプ場?|camp|泊|旅行|トリップ|trip|xmas|クリスマス|area|温泉|[\s　・]|[\u2460-\u24ff]|[^\w]', '', n, flags=re.I)
@@ -818,7 +848,7 @@ class Stays:
             if pos:
                 r['lat'], r['lng'], r['pos'], r['approx'] = round(pos[0], 5), round(pos[1], 5), 'name', True
         for r in merged:
-            r.pop('_loc', None); r.pop('_geo', None)
+            r.pop('_loc', None); r.pop('_geo', None); r.pop('_fix', None)
         return merged
 
     def get(self, urls, refresh=False):
@@ -1960,7 +1990,7 @@ def main():
     geo = Geo(a.cache)
     taken.geo = geo
     calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
-    stays = Stays(calendar, geo, taken) if calendar else None
+    stays = Stays(calendar, geo, taken, os.path.join(os.path.dirname(os.path.abspath(a.users)), 'stay-fixes.json')) if calendar else None
     if stays:
         def warm_stays():   # 起動しておいて、宿泊データを先に作っておく（位置の検索に少し時間がかかるため）
             time.sleep(5)
