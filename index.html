@@ -135,7 +135,20 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.6)}
 body.selecting .album[data-selpath] .cover::after{content:'';position:absolute;top:8px;right:8px;width:24px;height:24px;border-radius:50%;border:2px solid #fff;background:#0005;box-shadow:0 0 0 1px #0006}
 body.selecting .album.sel .cover::after{background:var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12l4 4 8-8' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
 body.selecting .album.sel .cover{outline:3px solid var(--accent);outline-offset:-3px}
-dialog#mvDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(460px,94vw)}
+dialog#mvDlg,dialog#mkDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(460px,94vw)}
+dialog#mkDlg::backdrop{background:rgba(0,0,0,.6)}
+#mkDlg h3{margin:0 0 12px;font-size:16px}
+#mkDlg label{display:block;font-size:13px;color:var(--sub)}
+#mkDlg input[type=date],#mkDlg input[type=text]{display:block;width:100%;margin-top:4px;padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:#0f1012;color:var(--text);font-size:16px}
+.mkrow{display:flex;gap:10px}.mkrow label{flex:1}
+.mkcands{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px;min-height:1em}
+.mkhint{font-size:12px;color:var(--sub);width:100%}
+.mkc{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:7px 10px;font-size:14px;cursor:pointer;text-align:left}
+.mkc small{display:block;color:var(--sub);font-size:11px}
+.mkt{margin-top:8px}
+#mkDlg .mkno{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:13px}
+.mkprev{margin-top:12px;font-size:13px;color:var(--sub);word-break:break-all}.mkprev b{color:var(--text)}
+#mkDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
 #mvDlg h3{margin:0 0 10px;font-size:16px}
 .mvpath{display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:13px;margin-bottom:8px}
@@ -249,6 +262,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
 <div id="xfer" hidden></div>
 <div id="selbar" hidden></div>
 <dialog id="mvDlg"></dialog>
+<dialog id="mkDlg"></dialog>
 <input type="file" id="stayInput" accept=".json,application/json" hidden>
 
 <script>
@@ -292,12 +306,21 @@ function fmtDate(ms){
 /* フォルダ名の先頭が日付（260515 や 20260515）なら日付と題名に分けて表示（元の名前は変更しない） */
 function parseName(name){
   const nowYY = new Date().getFullYear() % 100;
-  let m = name.match(/^(\d{2})(\d{2})(\d{2})(?:[_\-\s　]+(.*))?$/);
+  let m = name.match(/^(\d{2})(\d{2})(\d{2})(?:-(\d{2})(\d{2})?)?(?:[_\-\s　]+(.*))?$/);
   if (m){
     const yy = +m[1], mo = +m[2], d = +m[3];
     if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31){
       const y = yy <= nowYY + 1 ? 2000 + yy : 1900 + yy;
-      return {title: m[4] || '', date: `${y}年${mo}月${d}日`, iso: `${y}-${m[2]}-${m[3]}`};
+      const r = {title: m[6] || '', date: `${y}年${mo}月${d}日`, iso: `${y}-${m[2]}-${m[3]}`};
+      if (m[4]){   // 261203-05（同じ月）/ 261230-0102（月をまたぐ）
+        const mo2 = m[5] ? +m[4] : mo, d2 = m[5] ? +m[5] : +m[4];
+        const y2 = mo2 < mo ? y + 1 : y;
+        if (mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= 31){
+          r.isoEnd = `${y2}-${String(mo2).padStart(2, '0')}-${String(d2).padStart(2, '0')}`;
+          r.date += '〜' + (mo2 === mo ? `${d2}日` : `${mo2}月${d2}日`);
+        }
+      }
+      return r;
     }
   }
   m = name.match(/^((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[_\-\s　]+(.*))?$/);
@@ -850,8 +873,8 @@ async function renderFolder(){
 }
 
 function albumCard(d){
-  const {title, date, iso} = parseName(d.name);
-  const stays = iso ? staysOn(iso) : [];
+  const {title, date, iso, isoEnd} = parseName(d.name);
+  const stays = iso ? staysOn(iso, isoEnd) : [];
   const labels = stays.map(stayLabel);
   const el = document.createElement('button'); el.className = 'album';
   el.title = labels.length ? '' : d.name;
@@ -985,17 +1008,70 @@ async function uploadFiles(node, files){
   if (current === node) renderFolder();
 }
 
-async function makeFolder(node){
-  const name = (prompt('新しいフォルダの名前（例：261125_宮古島）') || '').trim();
-  if (!name) return;
-  try {
-    const r = await fetch('api/mkdir', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path: node.ref, name})});
-    let j = {}; try { j = await r.json(); } catch (e) {}
-    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-    listCache.clear(); metaCache.clear();
-    toast(`フォルダ「${j.name}」を作りました`);
-    renderFolder();
-  } catch (e) { alert('フォルダを作れませんでした：' + e.message); }
+/* 新しいアルバム：日程を選ぶと「261203-05_タイトル」の形で名前を作る。場所は予定（淳宏のカレンダー）から候補を出す */
+const ymd = iso => iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10);
+function albumPrefix(from, to){
+  if (!from) return '';
+  let s = ymd(from);
+  if (to && to > from) s += '-' + (to.slice(0, 7) === from.slice(0, 7) ? to.slice(8, 10) : to.slice(5, 7) + to.slice(8, 10));
+  return s;
+}
+function makeFolder(node){
+  const d = $('#mkDlg');
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  d.innerHTML = `<h3>新しいアルバム</h3>
+    <div class="mkrow"><label>はじめの日<input type="date" id="mkFrom" value="${today}"></label>
+    <label>おわりの日<input type="date" id="mkTo" value="${today}"></label></div>
+    <div class="mkcands" id="mkCands"></div>
+    <label class="mkt">タイトル（場所など）<input type="text" id="mkTitle" placeholder="例：宮古島旅行_フェリスヴィラスイート宮古島"></label>
+    <label class="mkno"><input type="checkbox" id="mkNoDate"> 日付を付けない</label>
+    <div class="mkprev">名前：<b id="mkName"></b></div>
+    <div id="mkMsg" class="amsg"></div>
+    <div class="row"><button class="btn" id="mkNo">やめる</button><button class="btn primary" id="mkOk">作る</button></div>`;
+  const from = $('#mkFrom'), to = $('#mkTo'), title = $('#mkTitle'), nod = $('#mkNoDate');
+  let touched = false, reqNo = 0;
+  const name = () => {
+    const t = title.value.trim();
+    if (nod.checked) return t;
+    const p = albumPrefix(from.value, to.value);
+    return p && t ? `${p}_${t}` : (p || t);
+  };
+  const upd = () => { $('#mkName').textContent = name() || '（未入力）'; from.disabled = to.disabled = nod.checked; };
+  async function cands(){
+    const box = $('#mkCands'), no = ++reqNo;
+    if (nod.checked || !from.value){ box.innerHTML = ''; return; }
+    box.innerHTML = '<span class="mkhint">予定を確認しています…</span>';
+    let j = {};
+    try { const r = await fetch(`api/places?from=${from.value}&to=${to.value || from.value}`, {cache: 'no-store'}); j = await r.json(); } catch (e) {}
+    if (no !== reqNo) return;
+    if (!j.available){ box.innerHTML = ''; return; }
+    if (!j.events.length){ box.innerHTML = '<span class="mkhint">この日程の予定は見つかりませんでした</span>'; return; }
+    box.innerHTML = '<span class="mkhint">予定から選ぶ：</span>' + j.events.map((e, i) =>
+      `<button class="mkc" data-i="${i}" title="${esc(e.title)}">${esc(e.place || e.title)}${e.place && e.title ? `<small>${esc(e.title)}</small>` : ''}</button>`).join('');
+    box.querySelectorAll('.mkc').forEach(b => b.onclick = () => {
+      const e = j.events[+b.dataset.i];
+      title.value = e.place || e.title; touched = true;
+      if (e.start < from.value || e.end > to.value){ from.value = e.start; to.value = e.end; }
+      upd();
+    });
+    if (!touched && j.events[0].place){ title.value = j.events[0].place; upd(); }
+  }
+  from.onchange = () => { if (!to.value || to.value < from.value) to.value = from.value; upd(); cands(); };
+  to.onchange = () => { if (to.value && to.value < from.value) from.value = to.value; upd(); cands(); };
+  title.oninput = () => { touched = true; upd(); };
+  nod.onchange = () => { upd(); cands(); };
+  $('#mkNo').onclick = () => d.close();
+  $('#mkOk').onclick = async () => {
+    const n = name();
+    if (!n){ $('#mkMsg').textContent = 'タイトルを入れてください'; return; }
+    try {
+      const j = await postJson('api/mkdir', {path: node.ref, name: n});
+      d.close(); listCache.clear(); metaCache.clear();
+      toast(`アルバム「${j.name}」を作りました`);
+      renderFolder();
+    } catch (e) { $('#mkMsg').textContent = '作れませんでした：' + e.message; }
+  };
+  upd(); d.showModal(); cands();
 }
 
 /* 保存：iPhone は共有メニュー（「画像を保存」「ビデオを保存」「"ファイル"に保存」）、PC はダウンロード */
@@ -1182,7 +1258,7 @@ function folderTools(node, media, dirs, docs = []){
   const files = media.length + docs.length;
   if (!w && !files) return null;
   const bar = document.createElement('div'); bar.className = 'ftools';
-  bar.innerHTML = `${w ? '<button class="btn primary" id="fAdd">＋ ファイルを追加</button><button class="btn" id="fDir">＋ フォルダ</button>' : ''}
+  bar.innerHTML = `${w ? '<button class="btn primary" id="fAdd">＋ ファイルを追加</button><button class="btn" id="fDir">＋ アルバム</button>' : ''}
     ${files || (w && dirs.length) ? `<button class="btn" id="fSel">${w ? '選択（保存・移動・削除）' : '選択して保存'}</button>` : ''}`;
   if (w){
     bar.querySelector('#fAdd').onclick = () => { if (BUSY) return toast('処理中です'); const inp = $('#upInput'); inp.value = ''; inp.onchange = () => uploadFiles(node, inp.files); inp.click(); };
@@ -1385,9 +1461,10 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 async function loadStays(){ try { STAYS = (await db.get('kv', 'stays')) || null; } catch (e) { STAYS = null; } }
 const yymmdd = iso => iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10);
 const stayLabel = s => yymmdd(s.checkin) + '_' + s.name;
-function staysOn(iso){
+function staysOn(iso, isoEnd){
   if (!STAYS) return [];
-  return STAYS.stays.filter(s => s.checkin <= iso && iso <= s.checkout).sort((a, b) => a.checkin < b.checkin ? -1 : 1);
+  const end = isoEnd || iso;
+  return STAYS.stays.filter(s => s.checkin <= end && iso <= s.checkout).sort((a, b) => a.checkin < b.checkin ? -1 : 1);
 }
 function fmtJpDate(iso){ return `${+iso.slice(0, 4)}年${+iso.slice(5, 7)}月${+iso.slice(8, 10)}日`; }
 function stayRange(s){

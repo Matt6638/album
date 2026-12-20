@@ -201,6 +201,95 @@ def is_scrambled(path):
     except OSError:
         return False
 
+# ---- 予定（iCloudカレンダーの公開リンク）から、日付に合う場所の候補を出す ----
+# 設定は users.json と同じ場所の calendars.json（GitHubには載せない）：
+#   {"user": "u1", "urls": ["https://p..-caldav.icloud.com/published/2/..."]}
+# 使えるのは "user" に書いた人だけ（その人の予定なので）。読むだけで、カレンダーは変更しない
+import datetime as _dt
+import urllib.request as _ur
+
+class Calendar:
+    def __init__(self, path):
+        self.path = path
+        self.cache = (0, [])
+        self.lock = threading.Lock()
+
+    def conf(self):
+        try:
+            return json.load(open(self.path, encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _unfold(text):
+        return re.sub(r'\r?\n[ \t]', '', text).splitlines()
+
+    @staticmethod
+    def _unesc(v):
+        return v.replace('\\n', '\n').replace('\\N', '\n').replace('\\,', ',').replace('\\;', ';').replace('\\\\', '\\')
+
+    @staticmethod
+    def _date(prop, val):
+        v = val.strip()
+        if 'VALUE=DATE' in prop and len(v) == 8:
+            return _dt.date(int(v[:4]), int(v[4:6]), int(v[6:8])), True
+        d = _dt.datetime.strptime(v[:15], '%Y%m%dT%H%M%S')
+        if v.endswith('Z'):
+            d = d + _dt.timedelta(hours=9)       # 日本時間にそろえる
+        return d.date(), False
+
+    def events(self):
+        c = self.conf()
+        if not c or not c.get('urls'):
+            return []
+        with self.lock:
+            if time.time() - self.cache[0] < 600:
+                return self.cache[1]
+            out = []
+            for url in c['urls']:
+                try:
+                    with _ur.urlopen(url, timeout=20) as r:
+                        text = r.read().decode('utf-8', 'replace')
+                except Exception:
+                    continue
+                ev = None
+                for line in self._unfold(text):
+                    if line == 'BEGIN:VEVENT':
+                        ev = {}
+                    elif line == 'END:VEVENT' and ev is not None:
+                        if 'start' in ev and 'RRULE' not in ev:
+                            s, allday = ev['start']
+                            e = ev.get('end', (s, allday))[0]
+                            if allday and e > s:
+                                e = e - _dt.timedelta(days=1)   # 終日の終わりの日は「次の日」で書かれている
+                            loc = self._unesc(ev.get('LOCATION', '')).strip()
+                            out.append({'title': self._unesc(ev.get('SUMMARY', '')).strip(),
+                                        'place': loc.split('\n')[0].strip(), 'start': s.isoformat(),
+                                        'end': max(s, e).isoformat()})
+                        ev = None
+                    elif ev is not None and ':' in line:
+                        prop, val = line.split(':', 1)
+                        key = prop.split(';')[0]
+                        try:
+                            if key == 'DTSTART':
+                                ev['start'] = self._date(prop, val)
+                            elif key == 'DTEND':
+                                ev['end'] = self._date(prop, val)
+                            elif key in ('SUMMARY', 'LOCATION', 'RRULE'):
+                                ev[key] = val
+                        except ValueError:
+                            pass
+            self.cache = (time.time(), out)
+            return out
+
+    def find(self, uid, start, end):
+        c = self.conf()
+        if not c or c.get('user') != uid:
+            return None
+        hits = [e for e in self.events() if e['start'] <= end and e['end'] >= start and (e['place'] or e['title'])]
+        hits.sort(key=lambda e: (not e['place'], e['start'] != start, e['start']))
+        return hits[:12]
+
 class Converter:
     def __init__(self, cache_dir):
         self.dir = os.path.join(cache_dir, 'conv')
@@ -748,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_list(rel)
             if path == '/api/trash':
                 return self.api_trash_list()
+            if path == '/api/places':
+                return self.api_places(q)
             if path.startswith('/trashthumb/'):
                 tid = path.split('/', 2)[2]
                 for t, m in self.trash_items():
@@ -808,6 +899,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({'dirs': dirs, 'files': files})
 
     # ---- ファイル送信（動画の途中再生に必要な Range 要求に対応） ----
+    def api_places(self, q):
+        a = self.server.auth
+        uid = self.current_user() if a else None
+        if a and not uid:
+            return self.send_json({'error': 'ログインしてください'}, 401)
+        start = (q.get('from', [''])[0])[:10]
+        end = (q.get('to', [''])[0] or start)[:10]
+        if not re.match(r'^\d{4}-\d{2}-\d{2}$', start) or not re.match(r'^\d{4}-\d{2}-\d{2}$', end):
+            return self.send_json({'error': '日付の形が違います'}, 400)
+        cal = self.server.calendar
+        hits = cal.find(uid, start, end) if cal else None
+        self.send_json({'available': hits is not None, 'events': hits or []})
+
     def api_play(self, full, head, dl, only_status=False):
         if not full or not os.path.isfile(full) or ext_of(full) not in CONV_EXT or not self.server.conv:
             return self.send_err(404, 'not found')
@@ -960,6 +1064,7 @@ def main():
         srv.cache = a.cache
         srv.auth = auth
         srv.conv = conv
+        srv.calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)
     for srv in servers[1:]:
