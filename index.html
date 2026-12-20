@@ -126,6 +126,8 @@ h3.grp:first-of-type{margin-top:6px}
 .vnav:hover{background:rgba(255,255,255,.22)}
 .vnav.prev{left:14px}.vnav.next{right:14px}
 .vnav.end{opacity:.18!important;cursor:default}
+.vq{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));z-index:4;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:14px;font-size:12.5px;padding:5px 12px;cursor:pointer}
+#viewer.idle .vq{opacity:.55}
 #viewer.idle .vtop,#viewer.idle .vnav{opacity:0;pointer-events:none}
 #viewer.idle{cursor:none}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2b2e34;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:200;box-shadow:0 6px 20px rgba(0,0,0,.4)}
@@ -449,6 +451,7 @@ let SERVER = null;         // このアプリをMacのアルバムサーバー�
 const encPath = rel => rel.split('/').map(encodeURIComponent).join('/');
 const mediaUrl = item => 'media/' + encPath(item.ref);
 const playUrl = item => 'play/' + encPath(item.ref);         // MP4に変換したもの（VROなど）
+const lightUrl = item => 'light/' + encPath(item.ref);       // 重い動画（4K・HEVC）の軽い版
 const mp4Name = n => n.replace(/\.[^.]+$/, '') + '.mp4';
 const thumbUrl = item => 'thumb/' + encPath(item.ref) + '?m=' + item.mtime;
 const viewUrl = item => 'view/' + encPath(item.ref) + '?m=' + item.mtime;   // 画面に合わせた大きさ（元の写真は「保存」で）
@@ -487,7 +490,8 @@ async function listDir(node){
       for (const f of j.files){
         const k = f.conv ? 'video' : kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
         if (f.taken) it.taken = f.taken;   // 撮影日時（写真・動画の中の記録）
-        if (f.conv) it.conv = f.conv;   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
+        if (f.conv) it.conv = f.conv;
+        if (f.light) it.light = 1;   // ネット越しでも止まりにくい軽い版がある   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
         (k ? media : docs).push(it);
       }
     } else {
@@ -1767,7 +1771,34 @@ async function show(){
   } else {
     const v = document.createElement('video');
     v.controls = true; v.playsInline = true; v.autoplay = true;
-    V.url = file.httpUrl || URL.createObjectURL(file); v.src = V.url;
+    V.url = file.httpUrl || URL.createObjectURL(file);
+    let useLight = false;
+    if (lib.type === 'http'){
+      // 重い動画は、Macで作った軽い版（長い辺1920・約6Mbps）で再生する。まだなければ先に作るよう頼んでおく
+      if (!item.light){
+        try {
+          const j = await (await fetch(lightUrl(item) + '?status=1', {cache: 'no-store'})).json();
+          if (j.status === 'ready') item.light = 1;
+        } catch (e) {}
+        if (token !== V.token) return;
+      }
+      useLight = !!item.light && localStorage.getItem('videoQuality') !== 'original';
+    }
+    v.src = useLight ? lightUrl(item) : V.url;
+    if (lib.type === 'http' && item.light){
+      const q = document.createElement('button'); q.className = 'vq';
+      q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
+      q.title = '押すと切り替わります';
+      q.onclick = e => {
+        e.stopPropagation();
+        localStorage.setItem('videoQuality', useLight ? 'original' : 'light');
+        const t = v.currentTime; useLight = !useLight;
+        v.src = useLight ? lightUrl(item) : V.url;
+        v.addEventListener('loadedmetadata', () => { v.currentTime = t; v.play().catch(() => {}); }, {once: true});
+        q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
+      };
+      stage.appendChild(q);
+    }
     v.onended = () => { if (V.slide) next(); };
     v.onerror = () => {
       if (token !== V.token) return;

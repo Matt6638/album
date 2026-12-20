@@ -827,9 +827,38 @@ class Stays:
             self.cache[key] = (time.time() - (3 * 3600 - 900 if self.geo.errors > err0 else 0), data)
             return data
 
+def probe_video(full):
+    """動画の形式・大きさ・ビットレート。調べられなければ None"""
+    probe = find_tool('ffprobe')
+    if not probe:
+        return None
+    try:
+        r = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height:format=bit_rate',
+                            '-of', 'json', full], capture_output=True, text=True, timeout=60)
+        j = json.loads(r.stdout or '{}')
+        st = (j.get('streams') or [{}])[0]
+        return {'codec': st.get('codec_name') or '', 'w': int(st.get('width') or 0), 'h': int(st.get('height') or 0),
+                'br': float((j.get('format') or {}).get('bit_rate') or 0)}
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return None
+
+_vt = None
+def has_videotoolbox():
+    global _vt
+    if _vt is None:
+        try:
+            r = subprocess.run([find_tool('ffmpeg'), '-hide_banner', '-encoders'], capture_output=True, text=True, timeout=30)
+            _vt = 'h264_videotoolbox' in r.stdout
+        except (subprocess.SubprocessError, OSError, TypeError):
+            _vt = False
+    return _vt
+
 class Converter:
-    def __init__(self, cache_dir):
-        self.dir = os.path.join(cache_dir, 'conv')
+    """mode='full'：再生できない形式（VROなど）をMP4に。mode='light'：重い動画（4K・HEVC）を
+    ネット越しでも止まらない軽い版（長い辺1920・H.264・約6Mbps）に。元の動画には触れない"""
+    def __init__(self, cache_dir, mode='full'):
+        self.mode = mode
+        self.dir = os.path.join(cache_dir, 'conv' if mode == 'full' else 'light')
         os.makedirs(self.dir, exist_ok=True)
         self.lock = threading.Lock()
         self.q = []                 # 変換待ち（実パス）
@@ -854,6 +883,8 @@ class Converter:
         k = self.key(full)
         if os.path.exists(self.out(k)):
             return 'ready', 100
+        if os.path.exists(self.out(k)[:-4] + '.skip'):
+            return 'original', None   # もともと軽い動画なので、そのまま再生する
         fail = self.out(k)[:-4] + '.fail'
         if os.path.exists(fail):
             try:
@@ -869,14 +900,16 @@ class Converter:
                 return 'queued', None
         return 'none', None
 
-    def request(self, full):
+    def request(self, full, front=False):
         st, _ = self.status(full)
-        if st != 'none':
+        if st not in ('none', 'queued'):
             return
         k = self.key(full)
         with self.cv:
             if k not in self.queued:
                 self.queued.add(k); self.q.append(full); self.cv.notify()
+            if front and full in self.q:   # 今見ようとしている動画は先に作る
+                self.q.remove(full); self.q.insert(0, full)
 
     def _loop(self):
         while True:
@@ -899,7 +932,12 @@ class Converter:
             if os.path.exists(out):
                 return
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            if ext_of(full) in ('vro', 'vob') and is_scrambled(full):
+            if self.mode == 'light':
+                info = probe_video(full)
+                if info and info['codec'] == 'h264' and max(info['w'], info['h']) <= 1920 and info['br'] <= 10e6:
+                    open(out[:-4] + '.skip', 'w').close()   # もともと軽いので作らない
+                    return
+            if self.mode == 'full' and ext_of(full) in ('vro', 'vob') and is_scrambled(full):
                 with open(out[:-4] + '.fail', 'w', encoding='utf-8') as f:
                     f.write('PROTECTED コピー制限で暗号化された録画')
                 return
@@ -913,7 +951,16 @@ class Converter:
             with self.lock:
                 self.pct[k] = 0
             tmp = out[:-4] + '.part.mp4'
-            cmd = ['nice', '-n', '10', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', full,
+            if self.mode == 'light':
+                hw = has_videotoolbox()   # Mac の動画用ハードウェアで変換（速い）。なければソフトで
+                cmd = ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + [
+                       '-i', full, '-map', '0:v:0', '-map', '0:a:0?',
+                       '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
+                       ['-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else
+                       ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '8M', '-bufsize', '12M']) + [
+                       '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
+            else:
+                cmd = ['nice', '-n', '10', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', full,
                    '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'yadif=deint=interlaced',
                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
                    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
@@ -1419,6 +1466,11 @@ class Handler(BaseHTTPRequestHandler):
                     if t == tid and m.get('kind') in ('image', 'video'):
                         return self.send_thumb(os.path.join(self.trash_dir(), t, m['name']), head)
                 return self.send_err(404, 'not found')
+            if path.startswith('/light/'):
+                rel = path.split('/', 2)[2]
+                if not self.allowed(rel) or not [p for p in rel.split('/') if p][1:]:
+                    return self.send_err(401, 'login required')
+                return self.api_light(self.safe_path(rel, self.server.root), head, 'status' in q)
             if path.startswith('/play/'):
                 rel = path.split('/', 2)[2]
                 if not self.allowed(rel) or not [p for p in rel.split('/') if p][1:]:
@@ -1519,6 +1571,12 @@ class Handler(BaseHTTPRequestHandler):
                                 fp = os.path.realpath(e.path)
                                 self.server.conv.request(fp)
                                 item['conv'] = self.server.conv.status(fp)[0]
+                            elif self.server.light and kind_of(e.name) == 'video':
+                                try:
+                                    if self.server.light.status(os.path.realpath(e.path))[0] == 'ready':
+                                        item['light'] = 1   # 軽い版ができている
+                                except OSError:
+                                    pass
                             files.append(item)
                     except OSError:
                         continue
@@ -1558,6 +1616,20 @@ class Handler(BaseHTTPRequestHandler):
         cal = self.server.calendar
         hits = cal.find(uid, start, end) if cal else None
         self.send_json({'available': hits is not None, 'events': hits or []})
+
+    def api_light(self, full, head, only_status):
+        """重い動画の軽い版。?status=1 は状態だけ（まだなら先に作るよう頼む）"""
+        c = self.server.light
+        if not c or not full or not os.path.isfile(full) or kind_of(os.path.basename(full)) != 'video' or ext_of(full) in CONV_EXT:
+            return self.send_err(404, 'not found')
+        st, pct = c.status(full)
+        if only_status:
+            if st in ('none', 'queued'):
+                c.request(full, front=True); st = 'queued' if st == 'none' else st
+            return self.send_json({'status': st, 'pct': pct})
+        if st == 'ready':
+            return self.send_file(c.out(c.key(full)), head, media=True)
+        self.send_err(404, 'not ready')
 
     def api_play(self, full, head, dl, only_status=False):
         if not full or not os.path.isfile(full) or ext_of(full) not in CONV_EXT or not self.server.conv:
@@ -1701,6 +1773,18 @@ def main():
     auth = Auth(a.users) if a.users else None
     os.makedirs(a.cache, exist_ok=True)
     conv = Converter(a.cache)
+    light = Converter(a.cache, 'light')
+    def warm_light():   # 重い動画の軽い版を、裏で少しずつ作っておく（1本ずつ・優先度低め）
+        time.sleep(30)
+        for d, dirs, files in os.walk(os.path.abspath(a.root)):
+            dirs[:] = sorted(x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS)
+            for f in sorted(files):
+                if not f.startswith('.') and kind_of(f) == 'video' and ext_of(f) not in CONV_EXT:
+                    try:
+                        light.request(os.path.realpath(os.path.join(d, f)))
+                    except OSError:
+                        pass
+    threading.Thread(target=warm_light, daemon=True).start()
     dups = DupIndex()
     taken = TakenIndex(a.cache)
     geo = Geo(a.cache)
@@ -1727,6 +1811,7 @@ def main():
         srv.cache = a.cache
         srv.auth = auth
         srv.conv = conv
+        srv.light = light
         srv.dups = dups
         srv.taken = taken
         srv.geo = geo
