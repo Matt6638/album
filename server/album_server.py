@@ -370,6 +370,7 @@ class DupIndex:
 # ---- 撮影日時：写真・動画の中の記録（EXIF など）を exiftool で読み、キャッシュする ----
 # 優先順：AppleのCreationDate（iPhoneの動画）→ 写真のDateTimeOriginal → GoProのCreationDate → QuickTimeのCreateDate
 # どれもなければ、ファイルの更新日時で並べる。元のファイルは読むだけ
+# （-fast は付けない：GoProなどは動画本体のあとに日時の記録があり、-fast だと読み飛ばされる）
 TAKEN_TAGS = ['Keys:CreationDate', 'SubSecDateTimeOriginal', 'DateTimeOriginal', 'OffsetTimeOriginal',
               'GoPro:CreationDate', 'QuickTime:CreateDate']
 
@@ -419,7 +420,7 @@ class TakenIndex:
         for i in range(0, len(todo), 200):
             part = todo[i:i + 200]
             try:
-                r = subprocess.run([tool, '-j', '-G1', '-fast2', '-api', 'QuickTimeUTC', '-charset', 'filename=utf8']
+                r = subprocess.run([tool, '-j', '-G1', '-api', 'QuickTimeUTC', '-charset', 'filename=utf8']
                                    + ['-' + t for t in TAKEN_TAGS] + [p for p, _ in part],
                                    capture_output=True, text=True, timeout=600,
                                    preexec_fn=(lambda: os.nice(15)) if low else None)
