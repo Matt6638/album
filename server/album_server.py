@@ -13,6 +13,7 @@
 """
 import argparse, hashlib, hmac, json, mimetypes, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 import urllib.request
+import signal
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 IMG_EXT = {'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'heif'}
@@ -853,6 +854,10 @@ def has_videotoolbox():
             _vt = False
     return _vt
 
+# 最後に家族がアプリを使った時刻。動画の軽い版づくりは、使われている間は一時停止して表示を優先する
+ACTIVITY = {'t': 0.0}
+QUIET = 20   # 最後の操作からこの秒数たったら、裏の変換を再開する
+
 class Converter:
     """mode='full'：再生できない形式（VROなど）をMP4に。mode='light'：重い動画（4K・HEVC）を
     ネット越しでも止まらない軽い版（長い辺1920・H.264・約6Mbps）に。元の動画には触れない"""
@@ -862,6 +867,7 @@ class Converter:
         os.makedirs(self.dir, exist_ok=True)
         self.lock = threading.Lock()
         self.q = []                 # 変換待ち（実パス）
+        self.urgent = set()         # 家族が今見ようとしている動画（止めずに作る）
         self.queued = set()         # 変換待ち・変換中のキー
         self.pct = {}               # キー -> 進み具合（0〜100）
         self.cv = threading.Condition(self.lock)
@@ -908,8 +914,10 @@ class Converter:
         with self.cv:
             if k not in self.queued:
                 self.queued.add(k); self.q.append(full); self.cv.notify()
-            if front and full in self.q:   # 今見ようとしている動画は先に作る
-                self.q.remove(full); self.q.insert(0, full)
+            if front:
+                self.urgent.add(k)
+                if full in self.q:   # 今見ようとしている動画は先に作る
+                    self.q.remove(full); self.q.insert(0, full)
 
     def _loop(self):
         while True:
@@ -917,6 +925,13 @@ class Converter:
                 while not self.q:
                     self.cv.wait()
                 full = self.q.pop(0)
+            if self.mode == 'light':   # 裏で作る分は、アプリが使われていない間だけ
+                try:
+                    k = self.key(full)
+                except OSError:
+                    k = None
+                while k not in self.urgent and time.time() - ACTIVITY['t'] < QUIET:
+                    time.sleep(2)
             try:
                 self._convert(full)
             except Exception:
@@ -956,7 +971,7 @@ class Converter:
                 # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない
                 bg = ['/usr/sbin/taskpolicy', '-b'] if os.path.exists('/usr/sbin/taskpolicy') else []
                 cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + [
-                       '-i', full, '-map', '0:v:0', '-map', '0:a:0?',
+                       '-i', full, '-map', '0:v:0', '-map', '0:a:0?', '-threads', '2', '-filter_threads', '2',
                        '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
                        ['-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else
                        ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '8M', '-bufsize', '12M']) + [
@@ -967,6 +982,18 @@ class Converter:
                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
                    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if self.mode == 'light':
+                def pacer():   # 家族がアプリを使っている間は一時停止（今見たい動画の分は止めない）
+                    paused = False
+                    while p.poll() is None:
+                        busy = k not in self.urgent and time.time() - ACTIVITY['t'] < QUIET
+                        try:
+                            if busy and not paused: p.send_signal(signal.SIGSTOP); paused = True
+                            elif not busy and paused: p.send_signal(signal.SIGCONT); paused = False
+                        except OSError:
+                            break
+                        time.sleep(1)
+                threading.Thread(target=pacer, daemon=True).start()
             for line in p.stdout:
                 if line.startswith('out_time_us=') and dur:
                     try:
@@ -986,7 +1013,7 @@ class Converter:
                     f.write(err[-2000:])
         finally:
             with self.lock:
-                self.pct.pop(k, None); self.queued.discard(k)
+                self.pct.pop(k, None); self.queued.discard(k); self.urgent.discard(k)
 
     def scan(self, root):
         """起動時に、HDDの中の変換が必要な動画をまとめて順番待ちに入れる"""
@@ -1087,6 +1114,7 @@ class Handler(BaseHTTPRequestHandler):
         return urllib.parse.urlsplit(o).netloc == (self.headers.get('Host') or '')
 
     def do_POST(self):
+        ACTIVITY['t'] = time.time()
         a = self.server.auth
         u = urllib.parse.urlsplit(self.path)
         path = u.path
@@ -1433,6 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET(head=True)
 
     def do_GET(self, head=False):
+        ACTIVITY['t'] = time.time()
         u = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(u.path)
         q = urllib.parse.parse_qs(u.query)

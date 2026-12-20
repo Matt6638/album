@@ -466,6 +466,9 @@ const listCache = new Map(); // path -> Promise<{dirs, media}>
 const metaCache = new Map(); // path -> Promise<{photos, videos, dirCount, cover}>
 const scrollPos = new Map();
 
+const listGate = {busy: 0, max: 4, q: [],   // フォルダの一覧は同時に4件まで頼む
+  get(){ return new Promise(r => { if (this.busy < this.max){ this.busy++; r(); } else this.q.push(r); }); },
+  put(){ const n = this.q.shift(); if (n) n(); else this.busy = Math.max(0, this.busy - 1); }};
 async function listDir(node){
   if (listCache.has(node.path)) return listCache.get(node.path);
   const p = (async () => {
@@ -481,7 +484,10 @@ async function listDir(node){
         }
       }
     } else if (lib.type === 'http'){
-      const r = await fetch('api/list?path=' + encodeURIComponent(node.ref), {cache: 'no-store'});
+      await listGate.get();
+      let r;
+      try { r = await fetch('api/list?path=' + encodeURIComponent(node.ref), {cache: 'no-store'}); }
+      finally { listGate.put(); }
       let j = {}; try { j = await r.json(); } catch (e) {}
       if (r.status === 401){ setTimeout(async () => { await detectServer(); history.go(-(trail.length)); }, 0); throw new Error('ログインが必要です'); }
       if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
@@ -708,6 +714,10 @@ function reloadFailedThumbs(){
     if (!el._thumbFailed || !el._load) return;
     el._thumbFailed = false; el.querySelector('.ph')?.remove();
     el._load().catch(() => {});
+  });
+  document.querySelectorAll('.album').forEach(el => {   // 一覧のアルバムで読めなかったもの
+    if (!el._metaFailed || !el._load) return;
+    el._metaFailed = false; el._load().catch(() => {});
   });
 }
 window.addEventListener('online', reloadFailedThumbs);
@@ -1203,8 +1213,17 @@ function albumCard(d, region){
   el.onclick = () => goInto(d);
   observe(el, async () => {
     let meta;
-    try { meta = await folderMeta(d); }
-    catch (e) { el.querySelector('.s').textContent = '読み込めません'; return; }
+    // 一時的に読めなかったとき（通信の切れ・Macが忙しいとき）は、間をあけて読み直す
+    for (let n = 0; ; n++){
+      try { meta = await folderMeta(d); break; }
+      catch (e) {
+        const waits = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 60000];
+        if (n >= waits.length || !el.isConnected){ if (el.isConnected){ el.querySelector('.s').textContent = '読み込めません（画面に戻ると読み直します）'; el._metaFailed = true; } return; }
+        el.querySelector('.s').textContent = '読み込み中…';
+        await new Promise(r => setTimeout(r, waits[n]));
+        if (!el.isConnected) return;
+      }
+    }
     const parts = [];
     if (meta.photos) parts.push(`写真 ${meta.photos}`);
     if (meta.videos) parts.push(`動画 ${meta.videos}`);
