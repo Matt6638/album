@@ -578,9 +578,15 @@ def album_region(full, name, tk, geo):
     """アルバムの地域。手動設定 → 写真の位置情報 → アルバム名の都道府県名 の順。わからなければ None"""
     try:
         meta = json.load(open(os.path.join(full, META_NAME), encoding='utf-8'))
-        r = meta.get('region')
-        if isinstance(r, dict) and (r.get('pref') or r.get('country')):
-            return {'pref': r.get('pref') or '', 'country': r.get('country') or '', 'source': 'manual'}
+        r = meta.get('region')   # 1か所なら {pref, country}、旅程が複数の県にまたがるときは [{...}, {...}]
+        items = [x for x in (r if isinstance(r, list) else [r]) if isinstance(x, dict) and (x.get('pref') or x.get('country'))]
+        if items:
+            out = {'pref': items[0].get('pref') or '', 'country': items[0].get('country') or '', 'source': items[0].get('source') or 'manual'}
+            if len(items) > 1:
+                out['list'] = [{'pref': x.get('pref') or '', 'country': x.get('country') or ''} for x in items]
+            if items[0].get('note'):
+                out['note'] = str(items[0]['note'])[:200]
+            return out
     except (OSError, ValueError, AttributeError):
         pass
     pts = []

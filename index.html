@@ -961,9 +961,15 @@ async function renderDirs(node, dirs, token){
   ph.remove();
   const g = new Map();
   const keyOf = r => !r ? '\uffff未設定' : r.pref ? String(PREFS.indexOf(r.pref)).padStart(2, '0') + r.pref : '\ufff0' + (r.country || '海外');
-  for (const d of dirs){ const k = keyOf(regions[d.name]); if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
+  const entry = new Map();   // グループの見出しに使う地域
+  for (const d of dirs){
+    const r = regions[d.name];
+    for (const e of (r && r.list) || [r]){   // 複数の県にまたがる旅行は、それぞれの県に入れる
+      const k = keyOf(e); if (!g.has(k)){ g.set(k, []); entry.set(k, e); } g.get(k).push(d);
+    }
+  }
   for (const k of [...g.keys()].sort()){
-    const r = regions[g.get(k)[0].name];
+    const r = entry.get(k);
     const title = !r ? '地域が未設定' : r.pref || r.country || '海外';
     const sub = !r ? '' : r.pref ? REGION_GROUP[prefArea(PREFS.indexOf(r.pref))] : '海外';
     main.appendChild(groupBlock(title, sub, g.get(k), node, {region: d => regions[d.name] || null}));
@@ -972,10 +978,11 @@ async function renderDirs(node, dirs, token){
   note.textContent = '地域のラベルを押すと変更できます。黄色のラベルはアルバム名から推定したものです。'; main.appendChild(note);
 }
 
-const SRC_LABEL = {gps: '写真の位置情報から', name: 'アルバム名から推定', manual: '手動で設定'};
+const SRC_LABEL = {gps: '写真の位置情報から', name: 'アルバム名から推定', manual: '手動で設定', lookup: '宿・店名や予定から調べて設定'};
+const regionText = r => ((r && r.list) || [r]).map(x => x.pref || x.country || '海外').join('・');
 function regionPill(el, d, r){
   const b = document.createElement('span'); b.className = 'rg' + (r && r.source === 'name' ? ' guess' : '');
-  b.textContent = '📍 ' + (r ? (r.pref || r.country || '海外') : '地域を設定');
+  b.textContent = '📍 ' + (r ? regionText(r) : '地域を設定');
   b.onclick = e => { e.stopPropagation(); editRegion(d, r); };
   el.querySelector('.info').appendChild(b);
 }
@@ -985,11 +992,11 @@ function editRegion(d, r){
   const dlg = $('#rgDlg');
   const isAbroad = r && !r.pref && r.country && r.country !== '日本';
   dlg.innerHTML = `<h3>地域を設定</h3>
-    <div class="rgnow">${esc(parseName(d.name).title || d.name)}<br>今：${r ? esc((r.pref || r.country) + '（' + SRC_LABEL[r.source] + '）') : '未設定'}</div>
+    <div class="rgnow">${esc(parseName(d.name).title || d.name)}<br>今：${r ? esc(regionText(r) + '（' + (SRC_LABEL[r.source] || '') + '）') : '未設定'}${r && r.note ? '<br>根拠：' + esc(r.note) : ''}${r && r.list ? '<br>※ここで保存すると1か所だけになります' : ''}</div>
     <label>都道府県<select id="rgPref"><option value="">（海外のときは選ばない）</option>${PREFS.map(p => `<option ${r && r.pref === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
     <label>海外の国名<input id="rgCountry" type="text" placeholder="例：韓国" value="${isAbroad ? esc(r.country) : ''}"></label>
     <div id="rgMsg" class="amsg"></div>
-    <div class="row">${r && r.source === 'manual' ? '<button class="btn" id="rgAuto">自動に戻す</button>' : ''}<button class="btn" id="rgNo">やめる</button><button class="btn primary" id="rgOk">保存</button></div>`;
+    <div class="row">${r && (r.source === 'manual' || r.source === 'lookup') ? '<button class="btn" id="rgAuto">自動に戻す</button>' : ''}<button class="btn" id="rgNo">やめる</button><button class="btn primary" id="rgOk">保存</button></div>`;
   const save = async (pref, country) => {
     try { await postJson('api/region', {path: d.ref, pref, country}); dlg.close(); toast('地域を保存しました'); renderFolder(); }
     catch (e) { $('#rgMsg').textContent = e.message; }
