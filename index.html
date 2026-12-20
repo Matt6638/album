@@ -144,7 +144,23 @@ h3.grp:first-of-type{margin-top:6px}
 .mtop{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .mtop b{font-size:15px;margin-right:4px}
 #mCount{color:var(--sub);font-size:12.5px}
+#mWrap{flex:1;min-height:0;position:relative;display:flex}
 #map{flex:1;min-height:0;background:#dfe6ee}
+/* 宿泊の一覧（リスト） */
+#mList{position:absolute;inset:0;z-index:1000;background:var(--bg);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 12px 30px}
+#mList[hidden]{display:none}
+#mListBtn.on{background:#1f3a8a;color:#fff;border-color:#1f3a8a}
+.ml-find{width:100%;max-width:520px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font-size:16px;margin-bottom:6px}
+.ml-y{font-size:14px;font-weight:700;margin:16px 2px 6px;display:flex;gap:8px;align-items:baseline}
+.ml-y small{color:var(--sub);font-weight:600;font-size:12px}
+.ml-row{display:flex;align-items:center;gap:10px;width:100%;max-width:720px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin:0 0 6px;color:var(--text);cursor:pointer}
+.ml-row .ic{font-size:18px;flex:none}
+.ml-row .tx{flex:1;min-width:0}
+.ml-row .nm{font-size:14.5px;font-weight:600;line-height:1.4}
+.ml-row .dt{font-size:12px;color:var(--sub);margin-top:1px}
+.ml-row .np{font-size:11.5px;color:#e0a050;margin-top:2px}
+.ml-row .go{color:var(--sub);flex:none}
+.ml-row.sel{border-color:#f0a63a}
 #mCards{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:10px calc(50% - 150px);border-top:1px solid var(--line);-webkit-overflow-scrolling:touch;scrollbar-width:none}
 #mCards::-webkit-scrollbar{display:none}
 .mcard{flex:0 0 300px;scroll-snap-align:center;background:var(--panel);border:2px solid var(--line);border-radius:12px;padding:9px 12px;cursor:pointer;text-align:left;color:var(--text)}
@@ -157,6 +173,10 @@ h3.grp:first-of-type{margin-top:6px}
 .pin.camp{background:#2e7d4f}
 .pin.sel{background:#f08a1a;width:22px;height:22px;margin:-3px}
 .mcl{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:rgba(31,60,136,.88);color:#fff;font-weight:700;font-size:13px;border:2.5px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5)}
+.leaflet-control-zoom a{width:40px!important;height:40px!important;line-height:40px!important;font-size:22px!important}
+.mhint{color:var(--sub);font-size:12px;width:100%}
+@media (pointer:fine){.mhint .touch{display:none}}
+@media (pointer:coarse){.mhint .mouse{display:none}}
 .leaflet-tooltip.stay-tip{font-size:12.5px;line-height:1.55;white-space:pre;max-width:none}
 dialog#pwDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:20px 22px;width:min(380px,92vw)}
 dialog#pwDlg::backdrop{background:rgba(0,0,0,.6)}
@@ -279,9 +299,11 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
     <select id="mYear" class="btn" title="年で絞り込み"></select>
     <button id="mJapan" class="btn">日本全体</button>
     <button id="mAll" class="btn">海外も表示</button>
+    <button id="mListBtn" class="btn">☰ リスト</button>
     <span id="mCount"></span>
+    <span class="mhint"><span class="touch">ダブルタップで拡大／2回目を押したまま下へなぞると拡大・上へなぞると縮小</span><span class="mouse">ダブルクリックで拡大／2回目を押したまま下へドラッグで拡大・上へで縮小（ホイールでも可）</span></span>
   </div>
-  <div id="map"></div>
+  <div id="mWrap"><div id="map"></div><div id="mList" hidden></div></div>
   <div id="mCards"></div>
 </div>
 <div id="tip" hidden></div>
@@ -1954,7 +1976,9 @@ async function openMap(){
   catch (e) { $('#map').innerHTML = `<div class="mempty">地図を読み込めませんでした。<br>${esc(e.message)}</div>`; return; }
   if (!M.map){
     $('#map').innerHTML = '';
-    M.map = L.map('map', {zoomControl: true, worldCopyJump: true, minZoom: 2});
+    // zoomSnap:0 … 指でなぞったときに途中の大きさでも止められるように（ボタンは1段ずつ）
+    M.map = L.map('map', {zoomControl: true, worldCopyJump: true, minZoom: 2, zoomSnap: 0, zoomDelta: 1, wheelPxPerZoomLevel: 90});
+    easyZoom(M.map);
     M.map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
     L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
       maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>'
@@ -1965,7 +1989,58 @@ async function openMap(){
   buildMapData();
   setTimeout(() => M.map.invalidateSize(), 50);
 }
-function closeMapUI(){ M.open = false; $('#mapView').hidden = true; }
+/* 地図の拡大・縮小をしやすくする
+   ・ダブルタップ（ダブルクリック）→ その場所を1段拡大
+   ・2回目を押したまま上下になぞる → 下へなぞると拡大、上へなぞると縮小（指1本で操作できる）
+   ・2本指のピンチ、マウスのホイール、＋/－ボタンはこれまでどおり */
+function easyZoom(map){
+  const el = map.getContainer();
+  map.doubleClickZoom.disable();   // ダブルタップはここで扱う（二重に拡大しないように）
+  const pointers = new Set();
+  let last = null;      // 前のタップ {t, x, y}
+  let zd = null;        // ダブルタップ後のなぞり中 {id, y, x, zoom, latlng, moved}
+  el.addEventListener('pointerdown', e => {
+    pointers.add(e.pointerId);
+    if (pointers.size > 1){ zd = null; map.dragging.enable(); return; }   // 2本指（ピンチ）は地図に任せる
+    if (e.button && e.button !== 0) return;
+    if (e.target.closest('.leaflet-control, .leaflet-marker-icon, .leaflet-popup')) return;
+    const now = Date.now();
+    if (last && now - last.t < 320 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40){
+      const r = el.getBoundingClientRect();
+      const pt = L.point(e.clientX - r.left, e.clientY - r.top);
+      zd = {id: e.pointerId, y: e.clientY, x: e.clientX, zoom: map.getZoom(), latlng: map.containerPointToLatLng(pt), pt, moved: false};
+      map.dragging.disable();
+      e.preventDefault(); e.stopPropagation();
+      try { el.setPointerCapture(e.pointerId); } catch (err) {}
+      last = null;
+    } else {
+      last = {t: now, x: e.clientX, y: e.clientY};
+    }
+  }, true);
+  el.addEventListener('pointermove', e => {
+    if (!zd || e.pointerId !== zd.id) return;
+    const dy = e.clientY - zd.y;
+    if (!zd.moved && Math.abs(dy) < 8) return;
+    zd.moved = true;
+    const z = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), zd.zoom + dy / 90));   // 90pxで1段
+    map.setZoomAround(zd.pt, z, {animate: false});
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+  const end = e => {
+    pointers.delete(e.pointerId);
+    if (!zd || e.pointerId !== zd.id) return;
+    if (!zd.moved){   // なぞらずに離した → ダブルタップとして1段拡大
+      map.setZoomAround(zd.pt, Math.min(map.getMaxZoom(), Math.round(zd.zoom) + 1));
+    }
+    zd = null; map.dragging.enable();
+    e.preventDefault(); e.stopPropagation();
+  };
+  el.addEventListener('pointerup', end, true);
+  el.addEventListener('pointercancel', end, true);
+  el.addEventListener('dblclick', e => { e.preventDefault(); e.stopPropagation(); }, true);
+  el.style.touchAction = 'none';
+}
+function closeMapUI(){ M.open = false; $('#mapView').hidden = true; if (M.map) showStayList(false); }
 
 function buildMapData(){
   if (!M.map) return openMap();
@@ -2012,7 +2087,40 @@ function renderMapList(){
   cards.scrollLeft = 0;
   M.sel = -1;
   if (M.list.length) selectStay(0, {noMove: true});
+  if (!$('#mList').hidden) renderStayList();
 }
+
+/* 宿泊の一覧：年ごと・新しい順。押すとその宿を地図で表示 */
+function renderStayList(){
+  const box = $('#mList'), q = (box.querySelector('.ml-find')?.value || '').trim();
+  const rows = M.list.map((s, i) => ({s, i})).filter(({s}) => !q || s.name.includes(q) || s.checkin.startsWith(q));
+  const years = new Map();
+  for (const r of rows){ const y = r.s.checkin.slice(0, 4); if (!years.has(y)) years.set(y, []); years.get(y).push(r); }
+  const body = [...years].map(([y, list]) => `<div class="ml-y">${y}年 <small>${list.length}件</small></div>` + list.map(({s, i}) => `
+    <button class="ml-row${i === M.sel ? ' sel' : ''}" data-i="${i}">
+      <span class="ic">${s.kind === 'camp' ? '⛺' : '🏨'}</span>
+      <span class="tx"><div class="nm">${esc(s.name)}</div><div class="dt">${esc(stayRange(s))}</div>
+      ${typeof s.lat === 'number' ? '' : '<div class="np">地図の位置は未確定</div>'}</span>
+      <span class="go">${typeof s.lat === 'number' ? '地図 ›' : ''}</span>
+    </button>`).join('')).join('') || '<div class="empty" style="padding:30px 6px">見つかりませんでした</div>';
+  if (!box.querySelector('.ml-find')){
+    box.innerHTML = `<input class="ml-find" type="search" placeholder="宿の名前や年（例：2025）で絞り込み"><div class="ml-body"></div>`;
+    box.querySelector('.ml-find').oninput = renderStayList;
+  }
+  box.querySelector('.ml-body').innerHTML = body;
+  box.querySelectorAll('.ml-row').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i;
+    showStayList(false);
+    M.sel = -1; selectStay(i, {scrollCard: true});
+  });
+}
+function showStayList(on){
+  $('#mList').hidden = !on;
+  $('#mListBtn').classList.toggle('on', on);
+  $('#mListBtn').textContent = on ? '🗾 地図' : '☰ リスト';
+  if (on) renderStayList(); else setTimeout(() => M.map && M.map.invalidateSize(), 30);
+}
+$('#mListBtn').onclick = () => { if (M.map) showStayList($('#mList').hidden); };
 function pinIcon(camp, sel){
   return L.divIcon({html: `<span class="pin${camp ? ' camp' : ''}${sel ? ' sel' : ''}"></span>`, className: '', iconSize: [16, 16], iconAnchor: [8, 8]});
 }
