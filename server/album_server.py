@@ -799,7 +799,20 @@ class Stays:
                 r['pos'] = how   # calendar（予定の地図）/ address（住所）/ photo（その夜の写真）/ name（施設名で検索）
                 if how in ('name', 'photo'):
                     r['approx'] = True
-            del r['_loc'], r['_geo']
+        # 位置が分からない宿は、同じ宿の別の予定（位置が分かっているもの）から借りる
+        core = lambda n: re.sub(r'[（(][^）)]*[）)]|オートキャンプ場?|キャンプ場?|camp|泊|旅行|トリップ|trip|[\s　・]', '', n, flags=re.I)
+        known = [(core(r['name']), r) for r in merged if 'lat' in r]
+        for r in merged:
+            if 'lat' in r:
+                continue
+            c = core(r['name'])
+            if len(c) < 3:
+                continue
+            hit = [k for kc, k in known if len(kc) >= 3 and (c in kc or kc in c)]
+            if hit and all(abs(h['lat'] - hit[0]['lat']) < 0.05 and abs(h['lng'] - hit[0]['lng']) < 0.05 for h in hit):
+                r['lat'], r['lng'], r['pos'], r['approx'] = hit[0]['lat'], hit[0]['lng'], 'same', True
+        for r in merged:
+            r.pop('_loc', None); r.pop('_geo', None)
         return merged
 
     def get(self, urls, refresh=False):
