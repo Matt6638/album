@@ -168,6 +168,14 @@ h3.grp:first-of-type{margin-top:6px}
 .mcard .l1{font-size:12px;color:var(--sub)}
 .mcard .l2{font-size:14.5px;font-weight:600;margin-top:2px;line-height:1.4;max-height:2.8em;overflow:hidden}
 .mcard .l3{font-size:11.5px;color:#e0a050;margin-top:3px}
+.mcard{position:relative}
+.mcard .mgo{position:absolute;right:8px;bottom:8px;font-size:12px;font-weight:600;color:#c9d6ff;background:rgba(31,58,138,.45);border:1px solid #2c4a9a;border-radius:12px;padding:3px 9px}
+#pickDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:16px 18px;width:min(440px,94vw)}
+#pickDlg::backdrop{background:rgba(0,0,0,.6)}
+#pickDlg h3{margin:0 0 4px;font-size:16px}
+#pickDlg .sub{font-size:12.5px;color:var(--sub);margin-bottom:10px}
+#pickDlg .pk{display:block;width:100%;text-align:left;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 6px;color:var(--text);font-size:14.5px;cursor:pointer}
+#pickDlg .pk small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
 .mempty{padding:40px 20px;text-align:center;color:var(--sub);line-height:1.9}
 .pin{display:block;width:16px;height:16px;border-radius:50%;background:#1f3c88;border:2.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .pin.camp{background:#2e7d4f}
@@ -301,7 +309,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
     <button id="mAll" class="btn">海外も表示</button>
     <button id="mListBtn" class="btn">☰ リスト</button>
     <span id="mCount"></span>
-    <span class="mhint"><span class="touch">ダブルタップで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へなぞると拡大・上へなぞると縮小</span><span class="mouse">ダブルクリックで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へドラッグで拡大・上へで縮小（ホイールでも可）</span></span>
+    <span class="mhint"><span class="touch">丸を押す・カードを上にフリックするとその宿泊のアルバムへ／ダブルタップで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へなぞると拡大・上へなぞると縮小</span><span class="mouse">丸やカードの「📷 アルバム」を押すとその宿泊のアルバムへ／ダブルクリックで施設まで一気に拡大（もう一度で元に戻る）／2回目を押したまま下へドラッグで拡大・上へで縮小（ホイールでも可）</span></span>
   </div>
   <div id="mWrap"><div id="map"></div><div id="mList" hidden></div></div>
   <div id="mCards"></div>
@@ -325,6 +333,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
 <dialog id="mvDlg"></dialog>
 <dialog id="mkDlg"></dialog>
 <dialog id="rgDlg"></dialog>
+<dialog id="pickDlg"></dialog>
 <input type="file" id="stayInput" accept=".json,application/json" hidden>
 
 <script>
@@ -1991,7 +2000,7 @@ function loadLeaflet(){
 }
 async function openMap(){
   tip.hidden = true;
-  M.open = true; $('#mapView').hidden = false;
+  M.open = true; $('#mapView').hidden = false; M.albumIdx = null;
   history.pushState(Object.assign({}, history.state || {}, {map: true}), '');
   if (!STAYS){
     $('#map').innerHTML = `<div class="mempty">宿泊データがまだ読み込まれていません。<br>カレンダーから作った「宿泊記録.json」を読み込んでください。<br><br><button class="btn primary" id="mLoad">宿泊データを読み込む</button></div>`;
@@ -2099,6 +2108,59 @@ function easyZoom(map){
   el.addEventListener('dblclick', e => { e.preventDefault(); e.stopPropagation(); }, true);
   el.style.touchAction = 'none';
 }
+/* ---- 宿泊からアルバムを開く：泊まった日付と重なる日付のアルバム（名前の先頭 YYMMDD）を探す ---- */
+async function albumIndex(){
+  if (M.albumIdx) return M.albumIdx;
+  const root = {name: SERVER.name, path: SERVER.name, ref: ''};
+  if (!lib || lib.type !== 'http'){ lib = {type: 'http', name: SERVER.name}; lib.root = root; listCache.clear(); }
+  const out = [];
+  const tops = (await listDir(lib.root)).dirs;
+  for (const top of tops){
+    let dirs = [];
+    try { dirs = (await listDir(top)).dirs; } catch (e) { continue; }
+    for (const d of dirs){
+      const pn = parseName(d.name);
+      if (pn.iso) out.push({node: d, top, start: pn.iso, end: pn.isoEnd || pn.iso, title: pn.title || d.name, date: pn.date});
+    }
+  }
+  M.albumIdx = out;
+  return out;
+}
+async function openStayAlbum(stays){
+  stays = stays.filter(Boolean);
+  if (!stays.length) return;
+  if (!SERVER || (SERVER.auth && !SERVER.me)){ toast('アルバムはMacの外付けHDDを開いているときに使えます'); return; }
+  let idx;
+  try { idx = await albumIndex(); } catch (e) { toast('アルバムを読み込めませんでした'); return; }
+  const prevDay = iso => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); };
+  const hits = new Map();
+  for (const s of stays){
+    const lastNight = s.checkout > s.checkin ? prevDay(s.checkout) : s.checkin;
+    let found = idx.filter(a => a.start <= lastNight && s.checkin <= a.end);           // 泊まった夜と重なる
+    if (!found.length) found = idx.filter(a => a.start <= s.checkout && s.checkin <= a.end);   // なければチェックアウトの日も含める
+    found.forEach(a => hits.set(a.node.path, a));
+  }
+  const list = [...hits.values()].sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  if (!list.length){ toast(`この宿泊の日付（${stays.map(s => stayRange(s)).join('、')}）のアルバムが見つかりません`, 4000); return; }
+  if (list.length === 1) return goAlbum(list[0]);
+  const dlg = $('#pickDlg');
+  dlg.innerHTML = `<h3>どのアルバムを開きますか</h3><div class="sub">${esc(stays.map(s => s.name + '（' + stayRange(s) + '）').join('／'))}</div>
+    ${list.map((a, i) => `<button class="pk" data-i="${i}">📷 ${esc(a.title)}<small>${esc(a.date || '')}・${esc(a.top.name)}</small></button>`).join('')}
+    <div style="text-align:right;margin-top:8px"><button class="btn" id="pkNo">やめる</button></div>`;
+  dlg.querySelectorAll('.pk').forEach(b => b.onclick = () => { dlg.close(); goAlbum(list[+b.dataset.i]); });
+  $('#pkNo').onclick = () => dlg.close();
+  dlg.showModal();
+}
+function goAlbum(a){
+  closeMapUI();
+  if (current) scrollPos.set(current.path, window.scrollY);
+  trail = [lib.root, a.top, a.node];
+  // 「戻る」で 親フォルダ → いちばん上 の順に戻れるように履歴をそろえる（地図の履歴は置き換える）
+  history.replaceState({depth: 0}, '');
+  history.pushState({depth: 1}, '');
+  history.pushState({depth: 2}, '');
+  renderFolder();
+}
 function closeMapUI(){ M.open = false; $('#mapView').hidden = true; if (M.map) showStayList(false); }
 
 function buildMapData(){
@@ -2140,7 +2202,14 @@ function renderMapList(){
     mk._place = p;
     const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].pos === 'photo' ? '（位置はその夜の写真から）' : M.list[i].pos === 'same' ? '（位置は同じ宿の別の予定から）' : M.list[i].approx ? '（位置は施設名から推定）' : ''));
     mk.bindTooltip(esc(lines.join('\n')), {direction: 'top', offset: [0, -10], className: 'stay-tip'});
-    mk.on('click', () => { selectStay(p.idx[0], {scrollCard: true, fromMarker: true}); mk.openTooltip(); });
+    mk.on('click', () => {
+      selectStay(p.idx[0], {scrollCard: true, fromMarker: true}); mk.openTooltip();
+      // ダブルタップ（その宿へ寄る）でなければ、少し待ってからアルバムを開く
+      clearTimeout(M.openTimer);
+      if (Date.now() - (M.dtAt || 0) < 500) return;   // ダブルタップの2回目の「押した」 → 寄るだけ
+      const t0 = Date.now();
+      M.openTimer = setTimeout(() => { if ((M.dtAt || 0) < t0) openStayAlbum(p.idx.map(i => M.list[i])); }, 380);
+    });
     p.idx.forEach(i => M.markers.set(i, mk));
     M.cluster.addLayer(mk);
   }
@@ -2151,7 +2220,7 @@ function renderMapList(){
   cards.innerHTML = M.list.map((s, i) => `<button class="mcard" data-i="${i}">
     <div class="l1">${esc(stayRange(s))}${s.kind === 'camp' ? '・キャンプ' : ''}</div>
     <div class="l2">${esc(s.name)}</div>
-    ${typeof s.lat === 'number' ? '' : '<div class="l3">地図の位置未確定</div>'}</button>`).join('');
+    ${typeof s.lat === 'number' ? '' : '<div class="l3">地図の位置未確定</div>'}<span class="mgo">📷 アルバム</span></button>`).join('');
   cards.scrollLeft = 0;
   M.sel = -1;
   if (M.list.length) selectStay(0, {noMove: true});
@@ -2226,10 +2295,22 @@ $('#mCards').addEventListener('scroll', () => {
 }, {passive: true});
 $('#mCards').addEventListener('click', e => {
   const c = e.target.closest('.mcard'); if (!c) return;
-  const i = +c.dataset.i; M.sel = -1;
+  const i = +c.dataset.i;
+  if (e.target.closest('.mgo') || i === M.sel){ openStayAlbum([M.list[i]]); return; }
+  M.sel = -1;
   c.scrollIntoView({behavior: 'smooth', inline: 'center', block: 'nearest'});
   selectStay(i);
 });
+(() => {   // カードを上にフリック → その宿泊のアルバムへ
+  let st = null;
+  $('#mCards').addEventListener('touchstart', e => { const c = e.target.closest('.mcard'); st = c ? {c, x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now()} : null; }, {passive: true});
+  $('#mCards').addEventListener('touchend', e => {
+    if (!st) return;
+    const t = e.changedTouches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
+    if (dy < -45 && Math.abs(dx) < Math.abs(dy) * 0.7 && Date.now() - st.t < 700) openStayAlbum([M.list[+st.c.dataset.i]]);
+    st = null;
+  }, {passive: true});
+})();
 $('#mYear').onchange = () => { renderMapList(); M.map.fitBounds(JAPAN); };
 $('#mJapan').onclick = () => M.map && M.map.fitBounds(JAPAN);
 $('#mAll').onclick = () => { if (M.map && M.cluster && M.cluster.getLayers().length) M.map.fitBounds(M.cluster.getBounds(), {padding: [30, 30]}); };
