@@ -641,6 +641,17 @@ function setHeaderForHome(){
 }
 
 function stayBoxHtml(){
+  if (STAYS && STAYS.auto){   // サーバーがカレンダーから自動で作った宿泊データ
+    const noPos = STAYS.stays.filter(s => typeof s.lat !== 'number').length, approx = STAYS.stays.filter(s => s.approx).length;
+    return `
+    <div class="staybox">
+      <div class="nm"><b>宿泊データ</b>　${STAYS.stays.length}件（${esc(STAYS.minDate)}〜${esc(STAYS.maxDate)}）<small>カレンダー${STAYS.calendars && STAYS.calendars.length ? '「' + esc(STAYS.calendars.join('・')) + '」' : ''}から自動で作成・位置も自動（${esc(fmtDate(STAYS.importedAt))} 更新）${noPos ? `・位置が分からないもの ${noPos}件` : ''}${approx ? `・施設名から位置を推定 ${approx}件` : ''}</small></div>
+      <button class="btn primary" id="homeMap">🗾 宿泊マップ</button>
+      <button class="btn" id="stayRefresh" title="カレンダーを読み直します">↻ 今すぐ更新</button>
+    </div>`;
+  }
+  if (SERVER && SERVER_STAYS === false) return '';   // 宿泊データを見られない家族には出さない
+  if (SERVER && SERVER_STAYS === 'loading') return `<div class="staybox"><div class="nm"><b>宿泊データ</b><small>カレンダーから読み込んでいます…（はじめは位置を調べるため1分ほどかかります）</small></div></div>`;
   return `
     <div class="staybox">
       <div class="nm"><b>宿泊データ</b>${STAYS
@@ -652,7 +663,15 @@ function stayBoxHtml(){
     </div>`;
 }
 function bindStayBox(){
+  if (!$('#homeMap')) return;
   $('#homeMap').onclick = openMap;
+  if ($('#stayRefresh')) $('#stayRefresh').onclick = async e => {
+    e.target.disabled = true; e.target.textContent = '更新中…';
+    const ok = await fetchServerStays(true);
+    toast(ok ? `宿泊データを更新しました（${STAYS.stays.length}件）` : '更新できませんでした');
+    renderHome();
+  };
+  if (!$('#stayLoad')) return;
   $('#stayLoad').onclick = () => { $('#stayInput').value = ''; $('#stayInput').click(); };
   if ($('#stayLock')) $('#stayLock').onclick = () => exportLocked().catch(e => alert('保存できませんでした：' + e.message));
   if ($('#stayDel')) $('#stayDel').onclick = async () => {
@@ -671,6 +690,10 @@ async function api(path, body){
 function renderServerHome(){
   const S = SERVER;
   const needLogin = S.auth && !S.me;
+  if (SERVER_STAYS === null && (!S.auth || S.me)){
+    SERVER_STAYS = 'loading';
+    fetchServerStays().then(() => { if (!trail.length) renderHome(); else if (current) renderFolder(); if (M.open) buildMapData(); });
+  }
   main.innerHTML = `
   <div class="home">
     <h1>家族ファイル</h1>
@@ -702,6 +725,7 @@ function renderServerHome(){
   if ($('#logoutBtn')) $('#logoutBtn').onclick = async () => {
     if (!confirm('ログアウトしますか？')) return;
     try { await api('api/logout'); } catch (e) {}
+    SERVER_STAYS = null; if (STAYS && STAYS.auto) STAYS = null;   // 次の人に前の人の宿泊データを見せない
     await detectServer(); renderHome();
   };
   bindStayBox();
@@ -1749,6 +1773,23 @@ stage.addEventListener('pointerup', e => {
 
 /* ============ 宿泊データ（カレンダーから作った宿泊記録.json） ============ */
 let STAYS = null;   // {stays:[...], importedAt, minDate, maxDate, ...}
+let SERVER_STAYS = null;   // サーバーに宿泊データを頼んだ結果：null=まだ / true=あり / false=この人は使えない
+/* サーバー（Mac）がカレンダーから自動で作った宿泊データを受け取る。ファイルの読み込みは不要 */
+async function fetchServerStays(refresh){
+  if (!SERVER || (SERVER.auth && !SERVER.me)) return false;
+  try {
+    const r = await fetch('api/stays' + (refresh ? '?refresh=1' : ''), {cache: 'no-store'});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    if (!j.available){ SERVER_STAYS = false; if (STAYS && STAYS.auto) STAYS = null; return false; }
+    const ds = j.stays.map(s => s.checkin).sort();
+    STAYS = {stays: j.stays, auto: true, calendars: j.calendars || [], importedAt: (j.builtAt || 0) * 1000 || Date.now(),
+             minDate: ds[0] || '', maxDate: ds[ds.length - 1] || ''};
+    SERVER_STAYS = true;
+    metaCache.clear();
+    return true;
+  } catch (e) { if (SERVER_STAYS === 'loading') SERVER_STAYS = 'error'; return false; }
+}
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 async function loadStays(){ try { STAYS = (await db.get('kv', 'stays')) || null; } catch (e) { STAYS = null; } }
 const yymmdd = iso => iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10);
@@ -1954,7 +1995,7 @@ function renderMapList(){
   for (const p of places.values()){
     const mk = L.marker([p.lat, p.lng], {icon: pinIcon(p.camp, false), riseOnHover: true});
     mk._place = p;
-    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]));
+    const lines = p.idx.slice().sort((a, b) => M.list[a].checkin < M.list[b].checkin ? -1 : 1).map(i => stayLabel(M.list[i]) + (M.list[i].approx ? '（位置は施設名から推定）' : ''));
     mk.bindTooltip(esc(lines.join('\n')), {direction: 'top', offset: [0, -10], className: 'stay-tip'});
     mk.on('click', () => { selectStay(p.idx[0], {scrollCard: true, fromMarker: true}); mk.openTooltip(); });
     p.idx.forEach(i => M.markers.set(i, mk));

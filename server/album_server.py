@@ -272,9 +272,11 @@ class Calendar:
                             if allday and e > s:
                                 e = e - _dt.timedelta(days=1)   # 終日の終わりの日は「次の日」で書かれている
                             loc = self._unesc(ev.get('LOCATION', '')).strip()
+                            raw_end = ev.get('end', (s, allday))[0]
                             out.append({'cal': url, 'title': self._unesc(ev.get('SUMMARY', '')).strip(),
                                         'place': loc.split('\n')[0].strip(), 'start': s.isoformat(),
-                                        'end': max(s, e).isoformat()})
+                                        'end': max(s, e).isoformat(), 'loc': loc, 'allday': allday,
+                                        'raw_end': raw_end.isoformat(), 'geo': ev.get('GEO')})
                         ev = None
                     elif ev is not None and ':' in line:
                         prop, val = line.split(':', 1)
@@ -286,10 +288,18 @@ class Calendar:
                                 ev['end'] = self._date(prop, val)
                             elif key in ('SUMMARY', 'LOCATION', 'RRULE'):
                                 ev[key] = val
+                            elif key == 'X-APPLE-STRUCTURED-LOCATION':   # 地図アプリで選んだ場所の座標（geo:緯度,経度）
+                                m = re.search(r'geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)', val)
+                                if m:
+                                    ev['GEO'] = [float(m.group(1)), float(m.group(2))]
                         except ValueError:
                             pass
             self.cache = (time.time(), out)
             return out
+
+    def mine(self, uid):
+        """その人が使えるカレンダー（ログインなしで動かしているときは全部）"""
+        return {c['url'] for c in self.calendars() if uid is None or uid in (c.get('users') or [])}
 
     def find(self, uid, start, end):
         mine = {c['url'] for c in self.calendars() if uid in (c.get('users') or [])}
@@ -535,6 +545,37 @@ class Geo:
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read().decode('utf-8'))
 
+    def search(self, q, how):
+        """住所や施設名から [緯度, 経度]。how='gsi'（国土地理院の住所検索）/'osm'（OpenStreetMap）。見つからなければ None"""
+        q = (q or '').strip()[:200]
+        if not q:
+            return None
+        k = how + ':' + q
+        if k in self.data:
+            v = self.data[k]
+            return v or None
+        try:
+            if how == 'gsi':
+                j = self._get('https://msearch.gsi.go.jp/address-search/AddressSearch?q=' + urllib.parse.quote(q))
+                res = [j[0]['geometry']['coordinates'][1], j[0]['geometry']['coordinates'][0]] if j else []
+            else:
+                with self.osm_lock:   # Nominatim の利用条件：1秒に1回まで
+                    wait = 1.1 - (time.time() - self.osm_last)
+                    if wait > 0:
+                        time.sleep(wait)
+                    self.osm_last = time.time()
+                    j = self._get('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=ja&q=' + urllib.parse.quote(q), ua=True)
+                res = [float(j[0]['lat']), float(j[0]['lon'])] if j else []
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return None   # 通信できないときは保存しない（次回また調べる）
+        with self.lock:
+            self.data[k] = res
+            tmp = self.path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        return res or None
+
     def lookup(self, lat, lon):
         """{'pref': '沖縄県', 'country': '日本'} / {'country': 'アメリカ合衆国'} / None（調べられなかった）"""
         k = f"{lat:.2f},{lon:.2f}"   # 外部に送る位置は小数2桁（約1km単位）に丸める
@@ -620,6 +661,112 @@ def album_region(full, name, tk, geo):
         return {'pref': p, 'country': '日本', 'source': 'name'} if p in PREFS else {'pref': '', 'country': p, 'source': 'name'}
     return None
 
+
+# ---- 宿泊データ：カレンダーの予定から自動で作る（ファイルの読み込み不要）----
+# 宿泊らしい予定だけを拾う。病院・フライト・ゴルフ・食事などは除く。位置は
+# ①予定に付いている地図の座標 → ②住所（国内は国土地理院、海外はOpenStreetMap）→ ③施設名で検索（推定）の順
+STAY_WORDS = re.compile(r'宿泊|泊|ホテル|旅館|温泉|荘|リゾート|ヴィラ|villa|hotel|inn\b|suite|キャンプ|camp|グランピング|邸|庵|リトリート|ロッジ|コテージ|民宿|ペンション|hostel|ゲストハウス', re.I)
+STAY_HINT = re.compile(r'宿泊|泊|キャンプ|camp|チェックイン|check ?in|\d{1,2}[:：]\d{2}\s*in', re.I)
+NOT_STAY = re.compile(r'病院|医療|入院|検査|採血|手術|診察|クリニック|歯科|フライト|レンタカー|ゴルフ|車検|移動|誕生日|記念日|回収|立ち会い|wi-?fi|^予約[:：]|（仮）|\(仮\)|undefined|ランチ|ディナー|会食|食事|セミナー|会議|打合|打ち合わせ|面談|研修|懇親', re.I)
+CAMP_WORDS = re.compile(r'キャンプ|camp|グランピング', re.I)
+
+def _place_part(loc):
+    """「おたる宏楽園 〒047-0152, 北海道小樽市…」→「おたる宏楽園」"""
+    first = loc.split('\n')[0].strip()
+    if re.match(r'(〒|\d{3}-\d{4}|' + '|'.join(map(re.escape, PREFS)) + ')', first):
+        return ''   # 住所だけで、施設名が書かれていない
+    cut = len(first)
+    for pat in (r'〒', r'\d{3}-\d{4}', r'[（(]', '|'.join(map(re.escape, PREFS))):
+        m = re.search(pat, first)
+        if m and m.start() > 0:
+            cut = min(cut, m.start())
+    return re.sub(r'[\s　,，]+$', '', first[:cut]).strip()
+
+def stay_name(title, loc):
+    t = re.sub(r'^.*?宿泊[:：]\s*', '', title) if re.search(r'宿泊[:：]', title) else title
+    t = t.replace('\n', ' ')
+    t = re.split(r'\s*(?:\d{1,2}[:：]\d{2}|予約済|現地決済|チェックイン|check ?in|MAP\s|【)', t, flags=re.I)[0]
+    t = re.sub(r'\d泊(\d日)?|\s(in|IN)\d*$', ' ', t)   # 「2泊3日」「in」などの書き込みを除く
+    t = re.sub(r'[\s　]+', ' ', t).strip(' 　（(')
+    place = _place_part(loc) if loc else ''
+    if place and (not t or re.match(r'(宿泊|キャンプ|camp|泊)', t, re.I)):
+        t = place   # 「キャンプ」「宿泊」だけの件名は、場所の名前を使う
+    return t or title.strip()
+
+class Stays:
+    def __init__(self, cal, geo):
+        self.cal, self.geo = cal, geo
+        self.lock = threading.Lock()
+        self.cache = {}   # カレンダーの組 -> (作った時刻, データ)
+
+    def _address(self, loc):
+        """住所から位置。国内（都道府県名を含む）は国土地理院の住所検索、それ以外は OpenStreetMap"""
+        first = loc.split('\n')[0]
+        hit = [(first.find(p), p) for p in PREFS if p in first]
+        if hit:
+            i = min(hit)[0]
+            q = re.sub(r'[\s　,，、]+', '', first[i:])
+            q = re.split(r'[（(）)]', q)[0]
+            r = self.geo.search(q, 'gsi')
+            if r:
+                return r
+        return self.geo.search(first, 'osm')
+
+    def build(self, urls):
+        today = _dt.date.today().isoformat()
+        rows = []
+        for e in self.cal.events():
+            if e['cal'] not in urls:
+                continue
+            title, loc = e['title'], e.get('loc') or ''
+            text = title + ' ' + loc.split('\n')[0]
+            if NOT_STAY.search(title) or not STAY_WORDS.search(text):
+                continue
+            start = _dt.date.fromisoformat(e['start'])
+            raw_end = _dt.date.fromisoformat(e.get('raw_end') or e['end'])
+            checkout = raw_end if raw_end > start else start + _dt.timedelta(days=1)
+            if raw_end <= start and not STAY_HINT.search(title):
+                continue   # 日帰りの予定で、泊まりの言葉もないものは除く
+            if start.isoformat() > today:
+                continue   # これからの予定は入れない（泊まった記録だけ）
+            rows.append({'checkin': start.isoformat(), 'checkout': checkout.isoformat(),
+                         'name': stay_name(title, loc), 'kind': 'camp' if CAMP_WORDS.search(text) else 'hotel',
+                         '_loc': loc, '_geo': e.get('geo')})
+        rows.sort(key=lambda r: (r['checkin'], r['name']))
+        merged = []
+        for r in rows:   # 同じ宿の続きの日（1日ずつ入っている予定など）は1件にまとめる
+            p = merged[-1] if merged else None
+            if p and p['name'] == r['name'] and r['checkin'] <= p['checkout']:
+                p['checkout'] = max(p['checkout'], r['checkout'])
+                p['_loc'] = p['_loc'] or r['_loc']; p['_geo'] = p['_geo'] or r['_geo']
+                continue
+            if p and p['checkin'] == r['checkin'] and p['checkout'] == r['checkout'] and (p['_loc'] or '') == (r['_loc'] or '') and r['_loc']:
+                continue   # 同じ宿の予定が2つ入っているとき
+            merged.append(r)
+        for r in merged:
+            pos, how = None, None
+            if r['_geo']:
+                pos, how = r['_geo'], 'calendar'
+            elif r['_loc']:
+                pos, how = self._address(r['_loc']), 'address'
+            if not pos and len(r['name']) >= 3 and not re.fullmatch(r'(宿泊|キャンプ|camp).*', r['name'], re.I):
+                pos, how = self.geo.search(r['name'], 'osm'), 'name'
+            if pos:
+                r['lat'], r['lng'] = round(pos[0], 5), round(pos[1], 5)
+                if how == 'name':
+                    r['approx'] = True   # 施設名で探した位置（推定）
+            del r['_loc'], r['_geo']
+        return merged
+
+    def get(self, urls, refresh=False):
+        key = tuple(sorted(urls))
+        with self.lock:
+            c = self.cache.get(key)
+            if c and not refresh and time.time() - c[0] < 3 * 3600:
+                return c[1]
+            data = {'stays': self.build(urls), 'builtAt': int(time.time())}
+            self.cache[key] = (time.time(), data)
+            return data
 
 class Converter:
     def __init__(self, cache_dir):
@@ -1200,6 +1347,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_trash_list()
             if path == '/api/places':
                 return self.api_places(q)
+            if path == '/api/stays':
+                return self.api_stays(q)
             if path == '/api/regions':
                 rel = q.get('path', [''])[0]
                 if not self.allowed(rel):
@@ -1325,6 +1474,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({'dirs': dirs, 'files': files})
 
     # ---- ファイル送信（動画の途中再生に必要な Range 要求に対応） ----
+    def api_stays(self, q):
+        a = self.server.auth
+        uid = self.current_user() if a else None
+        if a and not uid:
+            return self.send_json({'error': 'ログインしてください'}, 401)
+        st = self.server.stays
+        urls = st.cal.mine(uid) if st else set()
+        if not urls:
+            return self.send_json({'available': False})   # 宿泊データを見られるカレンダーがない人
+        data = st.get(urls, refresh=q.get('refresh', [''])[0] == '1')
+        self.send_json({'available': True, 'stays': data['stays'], 'builtAt': data['builtAt'],
+                        'calendars': [c.get('name') or '' for c in st.cal.calendars() if c['url'] in urls]})
+
     def api_places(self, q):
         a = self.server.auth
         uid = self.current_user() if a else None
@@ -1484,6 +1646,17 @@ def main():
     taken = TakenIndex(a.cache)
     geo = Geo(a.cache)
     taken.geo = geo
+    calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
+    stays = Stays(calendar, geo) if calendar else None
+    if stays:
+        def warm_stays():   # 起動しておいて、宿泊データを先に作っておく（位置の検索に少し時間がかかるため）
+            time.sleep(5)
+            try:
+                for uid in sorted({u for c in calendar.calendars() for u in (c.get('users') or []) if u}):
+                    stays.get(calendar.mine(uid))
+            except Exception as e:
+                print('宿泊データの準備に失敗:', type(e).__name__, flush=True)
+        threading.Thread(target=warm_stays, daemon=True).start()
     taken.warm(os.path.abspath(a.root))
     conv.scan(os.path.abspath(a.root))
     servers = []
@@ -1498,7 +1671,8 @@ def main():
         srv.dups = dups
         srv.taken = taken
         srv.geo = geo
-        srv.calendar = Calendar(os.path.join(os.path.dirname(os.path.abspath(a.users)), 'calendars.json')) if a.users else None
+        srv.calendar = calendar
+        srv.stays = stays
         servers.append(srv)
         print(f'AlbumServer: http://{host}:{a.port}/  root={srv.root}', flush=True)
     for srv in servers[1:]:
