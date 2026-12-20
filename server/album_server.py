@@ -536,6 +536,7 @@ class Geo:
         self.osm_lock = threading.Lock()
         self.osm_last = 0.0
         self.errors = 0   # 通信に失敗した回数（宿泊データを早めに作り直す目安）
+        self.osm_pause = 0.0   # OpenStreetMap に断られたら、しばらく問い合わせない（相手に負担をかけないため）
         try:
             self.data = json.load(open(self.path, encoding='utf-8'))
         except (OSError, ValueError):
@@ -543,7 +544,7 @@ class Geo:
 
     def _get(self, url, ua=False):
         req = urllib.request.Request(url, headers={'User-Agent': 'FamilyAlbumServer/1.0 (pru.atsu@gmail.com)'} if ua else {})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=8) as r:
             return json.loads(r.read().decode('utf-8'))
 
     def _put(self, k, res):
@@ -576,6 +577,9 @@ class Geo:
                 j = self._get('https://msearch.gsi.go.jp/address-search/AddressSearch?q=' + urllib.parse.quote(q))
                 res = [j[0]['geometry']['coordinates'][1], j[0]['geometry']['coordinates'][0]] if j else []
             else:
+                if time.time() < self.osm_pause:
+                    self.errors += 1
+                    return None
                 with self.osm_lock:   # Nominatim の利用条件：1秒に1回まで
                     wait = 1.1 - (time.time() - self.osm_last)
                     if wait > 0:
@@ -589,6 +593,8 @@ class Geo:
                 res = list(pts[0]) if pts and not far else []   # 離れた候補が複数 → どれか分からない
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             self.errors += 1
+            if how != 'gsi':
+                self.osm_pause = time.time() + 3600   # 1時間は問い合わせない
             return None   # 通信できないときは保存しない（次回また調べる）
         self._put(k, res)
         return res or None
@@ -608,6 +614,9 @@ class Geo:
             self.errors += 1
             return None   # 通信できないときは保存しない（次回また調べる）
         if not res:   # 国内の住所にならない地点（海外・海の上など）
+            if time.time() < self.osm_pause:
+                self.errors += 1
+                return None
             with self.osm_lock:   # Nominatim の利用条件：1秒に1回まで
                 wait = 1.1 - (time.time() - self.osm_last)
                 if wait > 0:
@@ -617,6 +626,7 @@ class Geo:
                     j = self._get(f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.2f}&lon={lon:.2f}&zoom=5&accept-language=ja', ua=True)
                 except (OSError, ValueError):
                     self.errors += 1
+                    self.osm_pause = time.time() + 3600
                     return None
             ad = j.get('address') or {}
             if ad.get('country_code') == 'jp':
