@@ -493,6 +493,13 @@ PREFS = ['北海道', '青森県', '岩手県', '宮城県', '秋田県', '山�
          '宮崎県', '鹿児島県', '沖縄県']   # 順番は都道府県コード（01〜47）の順
 META_NAME = '.album-meta.json'   # アルバムごとの手動設定（地域）。隠しファイルなので一覧には出ない
 
+# よく知られた地名 → 都道府県（または国）。どこにあるか紛れのないものだけ（「富士」のように複数の県にまたがるものは入れない）
+PLACE_HINTS = [('宮古島', '沖縄県'), ('石垣', '沖縄県'), ('那覇', '沖縄県'), ('古宇利', '沖縄県'), ('熱海', '静岡県'), ('伊豆', '静岡県'),
+               ('箱根', '神奈川県'), ('軽井沢', '長野県'), ('琵琶湖', '滋賀県'), ('淡路', '兵庫県'), ('姫路', '兵庫県'), ('神戸', '兵庫県'),
+               ('尾道', '広島県'), ('鞆の浦', '広島県'), ('伊勢', '三重県'), ('鳥羽', '三重県'), ('伊根', '京都府'), ('赤目四十八滝', '三重県'),
+               ('ワイキキ', 'アメリカ合衆国'), ('ハワイ', 'アメリカ合衆国'), ('サンディエゴ', 'アメリカ合衆国'), ('ロサンゼルス', 'アメリカ合衆国'),
+               ('ニューヨーク', 'アメリカ合衆国'), ('済州', '大韓民国'), ('明洞', '大韓民国'), ('ソウル', '大韓民国'), ('カンヌン', '大韓民国')]
+
 def pref_from_title(title):
     """アルバム名に都道府県名（「沖縄」「京都」のように県・府・都を省いた形も）が入っていれば、それを返す"""
     for p in PREFS:
@@ -502,9 +509,14 @@ def pref_from_title(title):
         base = p if p == '北海道' else p[:-1]
         i = title.find(base)
         while i >= 0:
-            if not (base == '京都' and i > 0 and title[i - 1] == '東'):   # 「東京都」の「京都」は除く
+            after = title[i + len(base):]
+            if not (base == '京都' and i > 0 and title[i - 1] == '東') \
+                    and not after.startswith(('さん', '様', 'くん', '君', 'ちゃん', '先生', '家', '氏')):   # 「東京都」の京都、「山口さん」のような名字は除く
                 return p
             i = title.find(base, i + 1)
+    for k, v in PLACE_HINTS:
+        if k in title:
+            return v
     return None
 
 class Geo:
@@ -599,7 +611,7 @@ def album_region(full, name, tk, geo):
     title = re.sub(r'^\d{6}(-\d{2,4})?_', '', name)
     p = pref_from_title(title)
     if p:
-        return {'pref': p, 'country': '日本', 'source': 'name'}
+        return {'pref': p, 'country': '日本', 'source': 'name'} if p in PREFS else {'pref': '', 'country': p, 'source': 'name'}
     return None
 
 
