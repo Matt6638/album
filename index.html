@@ -198,6 +198,13 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.6)}
 #xfer{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));z-index:300;width:min(560px,calc(100% - 24px));background:#1d1f24;border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 10px 30px #0008;font-size:14px;line-height:1.7;max-height:60vh;overflow:auto}
 #xfer .xb{height:6px;background:#2c2f36;border-radius:3px;margin-top:8px;overflow:hidden}
 #xfer .xb i{display:block;height:100%;background:var(--accent);transition:width .2s}
+/* 作業中は棒の上を縞が流れる（0%のままでも動いていることがわかるように） */
+#xfer .xb.run{position:relative;height:8px}
+#xfer .xb.run::after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(-45deg,rgba(255,255,255,.16) 0 10px,transparent 10px 20px);background-size:28px 28px;animation:xrun .8s linear infinite}
+@keyframes xrun{from{background-position:0 0}to{background-position:28px 0}}
+#xfer .xt .spin{display:inline-block;width:13px;height:13px;border:2px solid #fff4;border-top-color:#fff;border-radius:50%;margin-right:7px;vertical-align:-2px;animation:xspin .8s linear infinite}
+@keyframes xspin{to{transform:rotate(360deg)}}
+#xfer .xs{font-size:12.5px;color:var(--sub)}
 #xfer .xa{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 #selbar{position:fixed;left:0;right:0;bottom:0;z-index:250;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:#17181cf2;border-top:1px solid var(--line);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 #selbar span{flex:1;min-width:8em;font-size:14px}
@@ -503,17 +510,21 @@ function sortDirs(dirs){
   if (o === 'auto') o = dirs.filter(d => parseName(d.name).iso).length * 2 >= dirs.length && dirs.length ? 'desc' : 'asc';
   return [...dirs].sort((a, b) => o === 'asc' ? collator.compare(a.name, b.name) : collator.compare(b.name, a.name));
 }
-/* 写真・動画は撮影順。撮影日時の記録がないもの（LINEアルバムから保存した写真など）は、
-   保存した日時では意味がないので、そのあとに名前（番号）順で並べる */
-const sortMedia = media => [...media].sort((a, b) =>
-  (!a.taken - !b.taken) || ((a.taken && b.taken) ? a.taken - b.taken : 0) || collator.compare(a.name, b.name));
+/* 写真・動画の並び順。ふだんは撮影の新しい順（ボタンで 古い順・名前順 に切り替え）。
+   撮影日時の記録がないもの（LINEアルバムから保存した写真など）は、保存した日時では意味がないので、
+   どの並び順でもそのあとに名前（番号）順で並べる */
+const MEDIA_SORTS = [['desc', '新しい順'], ['asc', '古い順'], ['name', '名前順']];
+const mediaOrder = () => { const v = localStorage.getItem('mediaSort'); return MEDIA_SORTS.some(([k]) => k === v) ? v : 'desc'; };
+const sortMedia = (media, order = mediaOrder()) => [...media].sort((a, b) =>
+  order === 'name' ? collator.compare(a.name, b.name) :
+  (!a.taken - !b.taken) || ((a.taken && b.taken) ? (order === 'desc' ? b.taken - a.taken : a.taken - b.taken) : 0) || collator.compare(a.name, b.name));
 
 function folderMeta(node, depth = 0){
   const key = node.path + '|' + sortOrder();
   if (metaCache.has(key)) return metaCache.get(key);
   const p = (async () => {
     const {dirs, media, docs = []} = await listDir(node);
-    const sorted = sortMedia(media);
+    const sorted = sortMedia(media, 'asc');   // 表紙は並び順に関係なく、いちばん古い写真のまま
     let cover = sorted.find(m => m.kind === 'image') || sorted[0] || null;
     if (!cover && depth < 3){
       for (const d of sortDirs(dirs)){
@@ -964,7 +975,7 @@ async function renderFolder(){
     return;
   }
   if (token !== renderToken) return;
-  const dirs = sortDirs(listing.dirs), media = sortMedia(listing.media), docs = sortMedia(listing.docs || []);
+  const dirs = sortDirs(listing.dirs), media = sortMedia(listing.media), docs = sortMedia(listing.docs || [], 'name');
   $('#slideAllBtn').hidden = media.length === 0;
   $('#slideAllBtn').onclick = () => openViewer(media, 0, true);
 
@@ -979,9 +990,11 @@ async function renderFolder(){
   if (token !== renderToken) return;
   if (media.length){
     const p = media.filter(m => m.kind === 'image').length, v = media.length - p;
-    const h = document.createElement('h2'); h.className = 'sec';
-    h.textContent = `写真・動画（${[p ? '写真 ' + p : '', v ? '動画 ' + v : ''].filter(Boolean).join('・')}）`;
-    main.appendChild(h);
+    const bar = document.createElement('div'); bar.className = 'vbar';
+    bar.innerHTML = `<h2 class="sec">写真・動画（${[p ? '写真 ' + p : '', v ? '動画 ' + v : ''].filter(Boolean).join('・')}）</h2>
+      ${media.length > 1 ? `<div class="vseg" role="tablist" aria-label="並び順">${MEDIA_SORTS.map(([k, l]) => `<button data-ms="${k}" class="${k === mediaOrder() ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}`;
+    bar.querySelectorAll('button[data-ms]').forEach(b => b.onclick = () => { localStorage.setItem('mediaSort', b.dataset.ms); renderFolder(); });
+    main.appendChild(bar);
     const grid = document.createElement('div'); grid.className = 'grid'; main.appendChild(grid);
     media.forEach((m, i) => { const t = mediaTile(m, () => {}); selectable(t, m, 'media', () => openViewer(media, i, false)); grid.appendChild(t); });
   }
@@ -1249,8 +1262,8 @@ const xfer = {
   el: $('#xfer'),
   show(html){ this.el.innerHTML = html; this.el.hidden = false; },
   hide(){ this.el.hidden = true; this.el.innerHTML = ''; },
-  bar(text, ratio){
-    this.show(`<div class="xt">${esc(text)}</div><div class="xb"><i style="width:${Math.round(ratio * 100)}%"></i></div>`);
+  bar(text, ratio, sub){
+    this.show(`<div class="xt"><span class="spin"></span>${esc(text)}</div>${sub ? `<div class="xs">${esc(sub)}</div>` : ''}<div class="xb run"><i style="width:${Math.round(ratio * 100)}%"></i></div>`);
   }
 };
 
@@ -1307,7 +1320,7 @@ async function fileFingerprint(f){
 async function dropDuplicates(list){
   const fps = [];
   for (let i = 0; i < list.length; i++){
-    xfer.bar(`重複を確認しています ${i + 1}/${list.length}`, i / list.length);
+    xfer.bar(`重複を確認しています ${i + 1}/${list.length}`, i / list.length, 'すでにHDDにある写真・動画は追加しません');
     try { fps.push(await fileFingerprint(list[i])); } catch (e) { fps.push(null); }
   }
   const keep = [], dupSel = [], dupHdd = [], seen = new Map();
@@ -1323,19 +1336,34 @@ async function dropDuplicates(list){
   return {keep, dupSel, dupHdd};
 }
 
+let PICKING = false;
+function pickPanel(text, sub){
+  xfer.bar(text, 0, sub);
+  xfer.el.insertAdjacentHTML('beforeend', `<div class="xa"><button class="btn" id="xPickNo">やめる</button></div>`);
+  $('#xPickNo').onclick = () => { PICKING = false; xfer.hide(); };
+}
+// 選ぶ画面から戻ってきた（まだファイルが届いていない）→ 受け取り中と表示
+const pickBack = () => { if (PICKING && !document.hidden) pickPanel('選んだ写真・動画を受け取っています…', 'iPhone側で準備しています。動画が多いと少し時間がかかります'); };
+window.addEventListener('focus', () => setTimeout(pickBack, 300));
+document.addEventListener('visibilitychange', () => setTimeout(pickBack, 300));
+
 async function uploadFiles(node, files){
   const all = [...files], picked = all.filter(f => f.name && !f.name.startsWith('.')), skipped = all.length - picked.length;
-  if (!picked.length){ toast('追加するファイルを選んでください'); return; }
+  if (!picked.length){ xfer.hide(); toast('追加するファイルを選んでください'); return; }
   BUSY = true;
+  const size = picked.reduce((s, f) => s + f.size, 0);
+  xfer.bar(`${picked.length}件を受け取りました（合計 ${fmtSize(size)}）`, 0, '重複がないか確認してから、HDDへ追加します');
+  await new Promise(r => setTimeout(r, 30));   // 表示を先に出す
   const {keep: list, dupSel, dupHdd} = await dropDuplicates(picked);
   const total = list.reduce((s, f) => s + f.size, 0) || 1;
   let base = 0, ok = 0; const fails = [], renamed = [];
   for (let i = 0; i < list.length; i++){
     const f = list[i];
-    const label = `追加中 ${i + 1}/${list.length}：${f.name}（全体 ${fmtSize(total)}）`;
-    xfer.bar(label, base / total);
+    const label = `HDDへ追加中 ${i + 1}/${list.length}：${f.name}`;
+    const sub = loaded => `${fmtSize(base + loaded)} / ${fmtSize(total)}（${Math.floor((base + loaded) / total * 100)}%）`;
+    xfer.bar(label, base / total, sub(0));
     try {
-      const r = await xhrUpload(node.ref, f, loaded => xfer.bar(label, (base + loaded) / total));
+      const r = await xhrUpload(node.ref, f, loaded => xfer.bar(label, (base + loaded) / total, sub(loaded)));
       ok++; if (r.name !== f.name) renamed.push(`${f.name} → ${r.name}`);
     } catch (e) { fails.push(`${f.name}：${e.message}`); }
     base += f.size;
@@ -1623,7 +1651,16 @@ function folderTools(node, media, dirs, docs = []){
   bar.innerHTML = `${w ? '<button class="btn primary" id="fAdd">＋ ファイルを追加</button><button class="btn" id="fDir">＋ アルバム</button>' : ''}
     ${files || (w && dirs.length) ? `<button class="btn" id="fSel">${w ? '選択（保存・移動・削除）' : '選択して保存'}</button>` : ''}`;
   if (w){
-    bar.querySelector('#fAdd').onclick = () => { if (BUSY) return toast('処理中です'); const inp = $('#upInput'); inp.value = ''; inp.onchange = () => uploadFiles(node, inp.files); inp.click(); };
+    bar.querySelector('#fAdd').onclick = () => {
+      if (BUSY) return toast('処理中です');
+      const inp = $('#upInput'); inp.value = '';
+      // 押したらすぐ「追加の準備に入った」ことを表示（選ぶ画面を閉じたあと、iPhone側の準備で少し待つことがあるため）
+      PICKING = true;
+      pickPanel('写真・動画を選んでください', '選び終わると、すぐ追加を始めます');
+      inp.onchange = () => { PICKING = false; uploadFiles(node, inp.files); };
+      inp.oncancel = () => { PICKING = false; xfer.hide(); };
+      inp.click();
+    };
     bar.querySelector('#fDir').onclick = () => makeFolder(node);
   }
   const s = bar.querySelector('#fSel'); if (s) s.onclick = () => setSelect(!SEL.on);
