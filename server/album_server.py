@@ -535,6 +535,7 @@ class Geo:
         self.lock = threading.Lock()
         self.osm_lock = threading.Lock()
         self.osm_last = 0.0
+        self.errors = 0   # 通信に失敗した回数（宿泊データを早めに作り直す目安）
         try:
             self.data = json.load(open(self.path, encoding='utf-8'))
         except (OSError, ValueError):
@@ -544,6 +545,21 @@ class Geo:
         req = urllib.request.Request(url, headers={'User-Agent': 'FamilyAlbumServer/1.0 (pru.atsu@gmail.com)'} if ua else {})
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read().decode('utf-8'))
+
+    def _put(self, k, res):
+        """調べた結果を保存。ほかの処理が同時に書いた分を消さないよう、保存の前にファイルを読み直して合わせる"""
+        with self.lock:
+            self.data[k] = res
+            try:
+                disk = json.load(open(self.path, encoding='utf-8'))
+                if isinstance(disk, dict):
+                    disk.update(self.data); self.data = disk
+            except (OSError, ValueError):
+                pass
+            tmp = self.path + f'.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
 
     def search(self, q, how):
         """住所や施設名から [緯度, 経度]。how='gsi'（国土地理院の住所検索）/'osm'（OpenStreetMap の住所）/'name'（OpenStreetMap で施設名）。
@@ -572,13 +588,9 @@ class Geo:
                 far = len(pts) > 1 and (abs(pts[0][0] - pts[1][0]) > 0.3 or abs(pts[0][1] - pts[1][1]) > 0.3)
                 res = list(pts[0]) if pts and not far else []   # 離れた候補が複数 → どれか分からない
         except (OSError, ValueError, KeyError, IndexError, TypeError):
+            self.errors += 1
             return None   # 通信できないときは保存しない（次回また調べる）
-        with self.lock:
-            self.data[k] = res
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
+        self._put(k, res)
         return res or None
 
     def lookup(self, lat, lon):
@@ -593,6 +605,7 @@ class Geo:
             if len(code) >= 4 and code[:2].isdigit() and 1 <= int(code[:2]) <= 47:
                 res = {'pref': PREFS[int(code[:2]) - 1], 'country': '日本'}
         except (OSError, ValueError):
+            self.errors += 1
             return None   # 通信できないときは保存しない（次回また調べる）
         if not res:   # 国内の住所にならない地点（海外・海の上など）
             with self.osm_lock:   # Nominatim の利用条件：1秒に1回まで
@@ -603,6 +616,7 @@ class Geo:
                 try:
                     j = self._get(f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.2f}&lon={lon:.2f}&zoom=5&accept-language=ja', ua=True)
                 except (OSError, ValueError):
+                    self.errors += 1
                     return None
             ad = j.get('address') or {}
             if ad.get('country_code') == 'jp':
@@ -612,12 +626,7 @@ class Geo:
                 res = {'country': ad['country']}
             else:
                 res = {}
-        with self.lock:
-            self.data[k] = res
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
+        self._put(k, res)
         return res
 
 def album_region(full, name, tk, geo):
@@ -789,8 +798,10 @@ class Stays:
             c = self.cache.get(key)
             if c and not refresh and time.time() - c[0] < 3 * 3600:
                 return c[1]
+            err0 = self.geo.errors
             data = {'stays': self.build(urls), 'builtAt': int(time.time())}
-            self.cache[key] = (time.time(), data)
+            # 位置の検索で通信に失敗したものがあれば、3時間ではなく15分後に作り直して、また調べる
+            self.cache[key] = (time.time() - (3 * 3600 - 900 if self.geo.errors > err0 else 0), data)
             return data
 
 class Converter:
