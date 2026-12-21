@@ -1416,6 +1416,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'error': '保存できませんでした（' + type(e).__name__ + '）'}, 500)
         st = os.stat(os.path.join(d, final))
         self.server.dups.forget()
+        # 動画は追加したその場で軽い版（再生用）を作り始める（アプリを使っている間も止めずに作る）
+        try:
+            fp = os.path.realpath(os.path.join(d, final))
+            if kind_of(final) == 'video':
+                if ext_of(final) in CONV_EXT and self.server.conv:
+                    self.server.conv.request(fp, front=True)
+                elif self.server.light:
+                    self.server.light.request(fp, front=True)
+        except OSError:
+            pass
         self.send_json({'ok': True, 'name': final, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)})
 
     def api_dupcheck(self, body):
@@ -2012,8 +2022,21 @@ def main():
     global ORIENT
     ORIENT = Orient(a.cache)
     light = Converter(a.cache, 'light')
-    def warm_light():   # 重い動画の軽い版を、裏で少しずつ作っておく（1本ずつ・優先度低め）
+    def warm_light():   # 30分ごとに、まだないサムネイルと軽い版を探して作る（Finderで直接入れた動画も拾う）
         time.sleep(20)
+        while True:
+            try:
+                warm_once()
+            except Exception:
+                pass
+            time.sleep(1800)
+    def warm_once():   # 重い動画の軽い版を、裏で少しずつ作っておく（1本ずつ・優先度低め）
+        # データの場所に light-rush という空ファイルがあれば、残っている分をアプリ使用中も止めずに一気に作る（1回きり）
+        flag = os.path.join(os.path.dirname(os.path.abspath(a.users)), 'light-rush') if a.users else ''
+        rush = bool(flag) and os.path.exists(flag)
+        if rush:
+            try: os.remove(flag)
+            except OSError: pass
         # その前に、まだないサムネイルを作っておく（新しく追加した写真もすぐ一覧に出るように）
         made = 0
         for d, dirs, files in os.walk(os.path.abspath(a.root)):
@@ -2040,7 +2063,7 @@ def main():
             for f in sorted(files):
                 if not f.startswith('.') and kind_of(f) == 'video' and ext_of(f) not in CONV_EXT:
                     try:
-                        light.request(os.path.realpath(os.path.join(d, f)))
+                        light.request(os.path.realpath(os.path.join(d, f)), front=rush)
                     except OSError:
                         pass
     threading.Thread(target=warm_light, daemon=True).start()
