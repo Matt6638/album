@@ -255,6 +255,15 @@ dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
 .mvdir:hover{background:var(--panel2)}
 .mvnone{color:var(--sub);padding:12px;font-size:13px}
 #mvDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+#mvDlg .mvrow{flex-wrap:wrap}
+.mvsub{font-size:12.5px;color:var(--sub);margin:-4px 0 8px}
+.mvtools{display:flex;gap:6px;margin-bottom:8px}
+.mvtools select,.mvtools input{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px;font-size:14px}
+.mvtools input{flex:1;min-width:0}
+.ftools .fhint{flex-basis:100%;font-size:12.5px;color:var(--sub);margin-top:2px}
+.mvh{font-size:12px;font-weight:700;color:var(--sub);padding:10px 10px 4px}
+.mvalb{display:flex;flex-direction:column;gap:1px}
+.mvalb small{font-size:12px;color:var(--sub)}
 .trash{display:flex;flex-direction:column;gap:8px;margin-top:16px}
 .trow{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px}
 .tth{width:64px;height:64px;border-radius:8px;background:var(--panel2);position:relative;overflow:hidden;flex:none;display:flex;align-items:center;justify-content:center;color:var(--sub);font-size:22px}
@@ -316,6 +325,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
       <option value="3">3秒</option><option value="5">5秒</option><option value="10">10秒</option>
     </select>
     <button id="vSlide" class="btn" title="スライドショー（スペース）">▶ スライド</button>
+    <button id="vMove" class="btn" title="この写真・動画を別のアルバムへ移す" hidden>📁 移動</button>
     <button id="vSave" class="btn" title="この写真・動画を保存">⬇ 保存</button>
     <button id="vFull" class="btn" title="全画面（F）">全画面</button>
   </div>
@@ -1463,13 +1473,13 @@ function placeLabel(name){
   if (SERVER && SERVER.me && name.replace(/^\d+[_ ]/, '') === SERVER.me.name) return `${name}（自分だけ）`;
   return name;
 }
-function makeFolder(node, choices){
+function makeFolder(node, choices, onMade){
   const d = $('#mkDlg');
   const last = localStorage.getItem('albumNewPlace');
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   d.innerHTML = `<h3>新しいアルバム</h3>
     ${choices ? `<label class="mkp">作る場所<select id="mkPlace">${choices.map(c => `<option value="${esc(c.path)}" ${c.name === last ? 'selected' : ''}>${esc(placeLabel(c.name))}</option>`).join('')}</select></label>`
-      : `<div class="mkat">作る場所：<b>${esc(trail.map(t => t.name).slice(1).join(' › ') || node.name)}</b></div>`}
+      : `<div class="mkat">作る場所：<b>${esc(onMade ? node.name : (trail.map(t => t.name).slice(1).join(' › ') || node.name))}</b></div>`}
     <div class="mkrow"><label>はじめの日<input type="date" id="mkFrom" value="${today}"></label>
     <label>おわりの日<input type="date" id="mkTo" value="${today}"></label></div>
     <div class="mkcands" id="mkCands"></div>
@@ -1510,7 +1520,7 @@ function makeFolder(node, choices){
   to.onchange = () => { if (to.value && to.value < from.value) from.value = to.value; upd(); cands(); };
   title.oninput = () => { touched = true; upd(); };
   nod.onchange = () => { upd(); cands(); };
-  $('#mkNo').onclick = () => d.close();
+  $('#mkNo').onclick = () => { d.close(); if (onMade) onMade(null); };
   $('#mkOk').onclick = async () => {
     const n = name();
     if (!n){ $('#mkMsg').textContent = 'タイトルを入れてください'; return; }
@@ -1519,6 +1529,7 @@ function makeFolder(node, choices){
       const j = await postJson('api/mkdir', {path: target.ref, name: n});
       d.close(); listCache.clear(); metaCache.clear();
       toast(`アルバム「${j.name}」を作りました`);
+      if (onMade){ onMade(target.ref ? target.ref + '/' + j.name : j.name); return; }
       if (choices){ localStorage.setItem('albumNewPlace', target.name); goInto(target); }   // 作った場所を開く
       else renderFolder();
     } catch (e) { $('#mkMsg').textContent = '作れませんでした：' + e.message; }
@@ -1667,8 +1678,59 @@ function pickFolder(startRef, title){
     draw(); d.showModal();
   });
 }
+/* 移動先のアルバムを選ぶ画面：同じ場所（00_family など）のアルバムを年ごとに一覧。撮影日が合うアルバムを「おすすめ」に出す */
+const localIso = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function pickAlbum(items, title, fromRef){
+  return new Promise(resolve => {
+    const d = $('#mvDlg');
+    let done = false;
+    const close = v => { if (done) return; done = true; d.close(); resolve(v); };
+    d.onclose = () => close(null);
+    let top = (fromRef || '').split('/')[0];
+    const days = [...new Set(items.map(x => x.item && x.item.taken).filter(Boolean).map(localIso))];
+    const near = (a, iso) => { const t = Date.parse(iso), s = Date.parse(a.iso), e = Date.parse(a.isoEnd || a.iso); return t >= s - 86400000 && t <= e + 86400000; };
+    let tops = null, albums = [], q = '';
+    async function load(){
+      d.querySelector('.mvlist').textContent = '読み込み中…';
+      try {
+        if (!tops){ const r = await fetch('api/list?path=', {cache: 'no-store'}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); tops = j.dirs.sort((a, b) => collator.compare(a, b)); }
+        if (!top || !tops.includes(top)) top = tops[0] || '';
+        const r = await fetch('api/list?path=' + encodeURIComponent(top), {cache: 'no-store'}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+        albums = j.dirs.map(n => Object.assign({name: n, ref: top + '/' + n}, parseName(n)))
+          .filter(a => a.ref !== fromRef)
+          .sort((a, b) => (b.iso || '') < (a.iso || '') ? -1 : (b.iso || '') > (a.iso || '') ? 1 : collator.compare(a.name, b.name));
+        draw();
+      } catch (e) { d.querySelector('.mvlist').textContent = '読み込めませんでした：' + e.message; }
+    }
+    function row(a){ return `<button class="mvdir mvalb" data-ref="${esc(a.ref)}"><b>${esc(a.title || a.name)}</b><small>${esc(a.date || '日付なし')}</small></button>`; }
+    function draw(){
+      const list = d.querySelector('.mvlist');
+      const hit = a => !q || a.name.toLowerCase().includes(q) || (a.date || '').includes(q);
+      const rec = days.length ? albums.filter(a => a.iso && days.some(x => near(a, x))) : [];
+      let html = '';
+      if (rec.length && !q) html += `<div class="mvh">撮影日が合うアルバム</div>` + rec.map(row).join('');
+      const g = new Map();
+      for (const a of albums.filter(hit)){ const k = a.iso ? a.iso.slice(0, 4) + '年' : '日付なし'; if (!g.has(k)) g.set(k, []); g.get(k).push(a); }
+      for (const [k, v] of g) html += `<div class="mvh">${esc(k)}</div>` + v.map(row).join('');
+      list.innerHTML = html || '<div class="mvnone">見つかりません</div>';
+      list.querySelectorAll('.mvalb').forEach(b => b.onclick = () => close(b.dataset.ref));
+    }
+    d.innerHTML = `<h3>${esc(title)}</h3>
+      ${days.length ? '' : '<div class="mvsub">撮影日がわからない写真です。アルバム名や日付で探してください。</div>'}
+      <div class="mvtools"><select id="mvTop" title="場所"></select><input type="search" id="mvQ" placeholder="アルバム名・年で探す（例：石垣、2025）"></div>
+      <div class="mvlist">読み込み中…</div>
+      <div class="row mvrow"><button class="btn" id="mvTree">フォルダをたどって選ぶ</button><button class="btn" id="mvNew">＋ 新しいアルバムに移す</button><button class="btn" id="mvNo">やめる</button></div>`;
+    $('#mvNo').onclick = () => close(null);
+    $('#mvQ').oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+    $('#mvTop').onchange = e => { top = e.target.value; load(); };
+    $('#mvTree').onclick = async () => { done = true; d.close(); resolve(await pickFolder(fromRef, title)); };
+    $('#mvNew').onclick = () => { done = true; d.close(); makeFolder({ref: top, name: placeLabel ? placeLabel(top) : top}, null, ref => resolve(ref)); };
+    d.showModal();
+    load().then(() => { const sel = $('#mvTop'); if (sel && tops) sel.innerHTML = tops.map(t => `<option value="${esc(t)}" ${t === top ? 'selected' : ''}>${esc(typeof placeLabel === 'function' ? placeLabel(t) : t)}</option>`).join(''); });
+  });
+}
 async function moveItems(items){
-  const dest = await pickFolder(current.ref, `${items.length}件の移動先を選んでください`);
+  const dest = await pickAlbum(items, `${items.length}件をどのアルバムに移しますか`, current.ref);
   if (dest == null) return;
   if (dest === current.ref){ toast('いまと同じフォルダです'); return; }
   try { const j = await postJson('api/move', {items: items.map(x => x.item.ref), dest}); afterChange(j, `${j.done.length}件を「${dest.split('/').pop()}」に移しました`); }
@@ -1718,7 +1780,9 @@ function folderTools(node, media, dirs, docs = []){
   if (!w && !files) return null;
   const bar = document.createElement('div'); bar.className = 'ftools';
   bar.innerHTML = `${w ? '<button class="btn primary" id="fAdd">＋ ファイルを追加</button><button class="btn" id="fDir">＋ アルバム</button>' : ''}
-    ${files || (w && dirs.length) ? `<button class="btn" id="fSel">${w ? '選択（保存・移動・削除）' : '選択して保存'}</button>` : ''}`;
+    ${files || (w && dirs.length) ? `<button class="btn" id="fSel">${w ? '選択（保存・移動・削除）' : '選択して保存'}</button>` : ''}
+    ${w && media.length && node.ref && node.ref.includes('/') && !parseName(node.name).iso ? `<button class="btn" id="fSort">📥 アルバムへ振り分ける</button>
+      <div class="fhint">日付のないフォルダです。写真を選んで「移動」を押すか、写真を開いて「📁 移動」で1枚ずつアルバムへ移せます。</div>` : ''}`;
   if (w){
     bar.querySelector('#fAdd').onclick = () => {
       if (BUSY) return toast('処理中です');
@@ -1733,6 +1797,7 @@ function folderTools(node, media, dirs, docs = []){
     bar.querySelector('#fDir').onclick = () => makeFolder(node);
   }
   const s = bar.querySelector('#fSel'); if (s) s.onclick = () => setSelect(!SEL.on);
+  const so = bar.querySelector('#fSort'); if (so) so.onclick = () => { if (!SEL.on) setSelect(true); toast('移す写真を選んで、下の「移動」を押してください', 3500); };
   return bar;
 }
 
@@ -1748,7 +1813,8 @@ const viewer = $('#viewer'), stage = $('#vstage');
 const V = {items: [], index: 0, slide: false, timer: null, url: null, token: 0, open: false};
 
 function openViewer(items, index, slideshow){
-  V.items = items; V.index = index; V.open = true;
+  V.items = items.slice(); V.index = index; V.open = true;
+  $('#vMove').hidden = !(lib && lib.type === 'http' && current && canWriteHere(current));
   viewer.hidden = false;
   history.pushState({depth: trail.length - 1, viewer: true}, '');
   setSlide(!!slideshow);
@@ -1756,6 +1822,25 @@ function openViewer(items, index, slideshow){
   poke();
 }
 $('#vSave').onclick = () => { setSlide(false); saveItems([V.items[V.index]]); };
+// 見ながら1枚ずつアルバムへ振り分ける（日付のわからない写真の整理に）
+$('#vMove').onclick = async () => {
+  setSlide(false);
+  const it = V.items[V.index]; if (!it) return;
+  const from = current && current.ref;
+  const dest = await pickAlbum([{type: 'media', item: it}], 'この写真をどのアルバムに移しますか', from);
+  if (dest == null || dest === from) return;
+  try {
+    const j = await postJson('api/move', {items: [it.ref], dest});
+    if (j.errors && j.errors.length) throw new Error(j.errors.join(' / '));
+    toast(`「${dest.split('/').pop()}」に移しました`);
+    listCache.clear(); metaCache.clear();
+    V.items.splice(V.index, 1);
+    renderFolder();   // 後ろの一覧も新しくしておく
+    if (!V.items.length){ history.back(); return; }
+    if (V.index >= V.items.length) V.index = V.items.length - 1;
+    show();
+  } catch (e) { alert('移動できませんでした：' + e.message); }
+};
 function closeViewerUI(){
   V.open = false; setSlide(false);
   stage.innerHTML = ''; dropUrl();
