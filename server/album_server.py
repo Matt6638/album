@@ -937,6 +937,19 @@ def video_rotation(full):
         pass
     return 0
 
+# 重力センサーの向きの決め方を、映像で確かめたファームウェアだけ自動で直す。
+# H24.01.02.10.00 以降は記録の仕方が違い（表示後の向きで記録されているらしく、正しい縦動画も「直す」と判定してしまった：赤目四十八滝_02）、自動では直さない
+GRAV_FW_OK = ('H24.01.01.30.00', 'H24.01.02.02.00')
+
+def gopro_fw(full):
+    tool = find_tool('exiftool')
+    if not tool:
+        return ''
+    try:
+        return subprocess.run([tool, '-q', '-q', '-m', '-s3', '-FirmwareVersion', full], capture_output=True, text=True, timeout=120).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return ''
+
 # 直す向き（表示したい回転）→ 回転情報を使わずに読んだ映像にかけるフィルタ
 TURN = {180: 'hflip,vflip,', 270: 'transpose=1,', 90: 'transpose=2,'}
 
@@ -956,7 +969,7 @@ class Orient:
     """GoPro動画ごとに「直す向き」を調べて覚えておく。直さないものは None
     （GoProは録画を始めた瞬間の向きを書き込むので、途中で持ち替えたり、向きの判定がずれたりすると横倒し・逆さまになる）"""
     def __init__(self, cache_dir):
-        self.path = os.path.join(cache_dir, 'orient2.json')   # 2：回転情報が0の動画・縦向き（90度）も調べる版
+        self.path = os.path.join(cache_dir, 'orient3.json')   # 3：ファームウェアで絞る版   # 2：回転情報が0の動画・縦向き（90度）も調べる版
         self.lock = threading.Lock()
         try:
             self.data = json.load(open(self.path, encoding='utf-8'))
@@ -979,7 +992,7 @@ class Orient:
                 r = subprocess.run([probe, '-v', 'error', '-show_entries', 'stream=index,codec_tag_string', '-of', 'json', full],
                                    capture_output=True, text=True, timeout=60)
                 idx = [x['index'] for x in json.loads(r.stdout or '{}').get('streams', []) if x.get('codec_tag_string') == 'gpmd']
-                if idx:
+                if idx and gopro_fw(full) in GRAV_FW_OK:
                     b = subprocess.run([find_tool('ffmpeg'), '-v', 'error', '-i', full, '-map', f'0:{idx[0]}', '-c', 'copy', '-f', 'data', '-'],
                                        capture_output=True, timeout=300).stdout
                     want = grav_want(_gpmf_grav(b))
@@ -1015,14 +1028,14 @@ class Orient:
         if not tool:
             return None
         try:
-            r = subprocess.run([tool, '-q', '-q', '-m', '-j', '-n', '-b', '-Orientation', '-GravityVector', full],
+            r = subprocess.run([tool, '-q', '-q', '-m', '-j', '-n', '-b', '-Orientation', '-GravityVector', '-FirmwareVersion', full],
                                capture_output=True, text=True, timeout=60)
             j = (json.loads(r.stdout or '[]') or [{}])[0]
             g = j.get('GravityVector')
             if isinstance(g, str) and g.startswith('base64:'):
                 g = base64.b64decode(g[7:]).decode('ascii', 'ignore')
             v = [float(x) for x in str(g or '').split()]
-            if len(v) >= 3 and abs(v[2]) < 0.8:   # 真下・真上に向けて撮ったもの（どちらが上か決まらない）は直さない
+            if len(v) >= 3 and abs(v[2]) < 0.8 and str(j.get('FirmwareVersion', '')) in GRAV_FW_OK:   # 真下・真上に向けて撮ったもの（どちらが上か決まらない）は直さない
                 want = grav_want(v)
                 if want is not None and self.EXIF_OF[want] != int(j.get('Orientation') or 1):
                     res = self.EXIF_OF[want]
