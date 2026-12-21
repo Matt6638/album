@@ -128,6 +128,8 @@ h3.grp:first-of-type{margin-top:6px}
 .vnav.end{opacity:.18!important;cursor:default}
 .vq{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));z-index:4;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:14px;font-size:12.5px;padding:5px 12px;cursor:pointer}
 #viewer.idle .vq{opacity:.55}
+.vq{transition:opacity .4s}
+.vq.hide{opacity:0 !important;pointer-events:none}   /* 画質の表示は1秒ほどで消す（画面を触ると少しの間また出る） */
 #viewer.idle .vtop,#viewer.idle .vnav{opacity:0;pointer-events:none}
 #viewer.idle{cursor:none}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2b2e34;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:200;box-shadow:0 6px 20px rgba(0,0,0,.4)}
@@ -1846,7 +1848,13 @@ async function show(){
         v.src = useLight ? lightUrl(item) + (item.fixrot ? '?o=' + item.fixrot : '') : V.url;
         v.addEventListener('loadedmetadata', () => { v.currentTime = t; v.play().catch(() => {}); }, {once: true});
         q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
+        flash(2500);
       };
+      // 再生を始めたら1秒ほど見せて消す。画面を触ったときは切り替えられるよう、少し長めに出す
+      let hideT = null;
+      const flash = ms => { q.classList.remove('hide'); clearTimeout(hideT); hideT = setTimeout(() => q.classList.add('hide'), ms); };
+      flash(1000);
+      stage.addEventListener('pointerdown', e => { if (e.target !== q && q.isConnected) flash(2500); });
       stage.appendChild(q);
     }
     v.onended = () => { if (V.slide) next(); };
