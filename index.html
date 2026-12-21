@@ -229,7 +229,7 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.6)}
 body.selecting .album[data-selpath] .cover::after{content:'';position:absolute;top:8px;right:8px;width:24px;height:24px;border-radius:50%;border:2px solid #fff;background:#0005;box-shadow:0 0 0 1px #0006}
 body.selecting .album.sel .cover::after{background:var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12l4 4 8-8' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
 body.selecting .album.sel .cover{outline:3px solid var(--accent);outline-offset:-3px}
-dialog#mvDlg,dialog#mkDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(460px,94vw)}
+dialog#mvDlg,dialog#mkDlg,dialog#asDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:18px 20px;width:min(460px,94vw)}
 dialog#mkDlg::backdrop{background:rgba(0,0,0,.6)}
 #mkDlg h3{margin:0 0 12px;font-size:16px}
 #mkDlg select{display:block;width:100%;margin:4px 0 12px;padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:#0f1012;color:var(--text);font-size:16px}
@@ -245,8 +245,8 @@ dialog#mkDlg::backdrop{background:rgba(0,0,0,.6)}
 #mkDlg .mkno{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:13px}
 .mkprev{margin-top:12px;font-size:13px;color:var(--sub);word-break:break-all}.mkprev b{color:var(--text)}
 #mkDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
-dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
-#mvDlg h3{margin:0 0 10px;font-size:16px}
+dialog#asDlg::backdrop,dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
+#asDlg h3,#mvDlg h3{margin:0 0 10px;font-size:16px}
 .mvpath{display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:13px;margin-bottom:8px}
 .mvpath button{background:none;border:0;color:var(--accent);padding:3px 4px;cursor:pointer;font-size:13px}
 .mvpath span{color:var(--sub)}
@@ -254,7 +254,7 @@ dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
 .mvdir{display:block;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:11px 10px;font-size:15px;border-radius:8px;cursor:pointer}
 .mvdir:hover{background:var(--panel2)}
 .mvnone{color:var(--sub);padding:12px;font-size:13px}
-#mvDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+#mvDlg .row,#asDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 #mvDlg .mvrow{flex-wrap:wrap}
 .mvsub{font-size:12.5px;color:var(--sub);margin:-4px 0 8px}
 .mvtools{display:flex;gap:6px;margin-bottom:8px}
@@ -265,7 +265,7 @@ dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
 .asg{border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .ash{display:flex;flex-direction:column;gap:2px}.ash small{color:var(--sub);font-size:12px}
 .asth{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.asth img{width:52px;height:52px;object-fit:cover;border-radius:6px;background:var(--panel2)}.asth span{font-size:12px;color:var(--sub);padding:0 4px}
-dialog#mvDlg{max-height:92vh}
+dialog#mvDlg,dialog#asDlg{max-height:92vh}
 .mvh{font-size:12px;font-weight:700;color:var(--sub);padding:10px 10px 4px}
 .mvalb{display:flex;flex-direction:column;gap:1px}
 .mvalb small{font-size:12px;color:var(--sub)}
@@ -370,6 +370,7 @@ body.selecting .doc.sel::before{background:var(--accent) url("data:image/svg+xml
 <div id="xfer" hidden></div>
 <div id="selbar" hidden></div>
 <dialog id="mvDlg"></dialog>
+<dialog id="asDlg"></dialog>
 <dialog id="mkDlg"></dialog>
 <dialog id="rgDlg"></dialog>
 <dialog id="pickDlg"></dialog>
@@ -1664,6 +1665,7 @@ function pickFolder(startRef, title){
     const d = $('#mvDlg');
     let ref = startRef;
     const close = v => { d.close(); resolve(v); };
+    d.onclose = null; d.oncancel = e => { e.preventDefault(); close(null); };
     async function draw(){
       const parts = ref ? ref.split('/') : [];
       d.innerHTML = `<h3>${esc(title)}</h3><div class="mvpath"><button data-i="0">${esc(SERVER.name)}</button>${parts.map((p, i) => `<span>›</span><button data-i="${i + 1}">${esc(p)}</button>`).join('')}</div>
@@ -1694,7 +1696,8 @@ function pickAlbum(items, title, fromRef){
     const d = $('#mvDlg');
     let done = false;
     const close = v => { if (done) return; done = true; d.close(); resolve(v); };
-    d.onclose = () => close(null);
+    d.onclose = null;
+    d.oncancel = e => { e.preventDefault(); close(null); };
     let top = (fromRef || '').split('/')[0];
     const days = [...new Set(items.map(x => x.item && x.item.taken).filter(Boolean).map(localIso))];
     const near = (a, iso) => { const t = Date.parse(iso), s = Date.parse(a.iso), e = Date.parse(a.isoEnd || a.iso); return t >= s - 86400000 && t <= e + 86400000; };
@@ -1740,7 +1743,7 @@ function pickAlbum(items, title, fromRef){
 }
 /* 振り分け画面：撮影日から合うアルバムを探して、アルバムごとにまとめて移す。合うアルバムがない日は、その日付で新しいアルバムを作って移す */
 async function autoSort(node, media, dirs){
-  const d = $('#mvDlg');
+  const d = $('#asDlg');
   let albums = dirs, base = node;
   if (!albums.length && node.ref.includes('/')){   // 日付のないフォルダの中：となりのアルバムを候補にする
     const up = node.ref.split('/').slice(0, -1).join('/');
@@ -1796,13 +1799,13 @@ async function autoSort(node, media, dirs){
     const busy = async fn => { d.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); changed = true; } catch (e) { alert('移動できませんでした：' + e.message); } draw(); };
     d.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { const g = groups[+b.dataset.g]; busy(() => moveTo(g.items, g.a.ref)); });
     d.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
-      const r = runs[+b.dataset.r]; d.close();
-      makeFolder({ref: base.ref, name: base.name}, null, async ref => { d.showModal(); if (ref){ await busy(() => moveTo(r.items, ref)); al.push(Object.assign({name: ref.split('/').pop(), ref}, parseName(ref.split('/').pop()))); draw(); } }, {from: r.from, to: r.to});
+      const r = runs[+b.dataset.r];
+      makeFolder({ref: base.ref, name: base.name}, null, async ref => { if (ref){ await busy(() => moveTo(r.items, ref)); al.push(Object.assign({name: ref.split('/').pop(), ref}, parseName(ref.split('/').pop()))); draw(); } }, {from: r.from, to: r.to});
     });
     d.querySelectorAll('[data-rp]').forEach(b => b.onclick = async () => {
-      const r = runs[+b.dataset.rp]; d.close();
+      const r = runs[+b.dataset.rp];
       const dest = await pickAlbum(r.items.map(m => ({type: 'media', item: m})), `${r.items.length}件をどのアルバムに移しますか`, node.ref);
-      d.onclose = onClose; d.showModal(); if (dest) busy(() => moveTo(r.items, dest));
+      if (dest) busy(() => moveTo(r.items, dest));   // 「やめる」ならそのまま振り分け画面に戻る
     });
     const pk = d.querySelector('#asPick'); if (pk) pk.onclick = async () => {
       const ch = changed; changed = false; d.close();
