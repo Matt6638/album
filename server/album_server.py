@@ -869,11 +869,11 @@ def probe_video(full):
     if not probe:
         return None
     try:
-        r = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height:format=bit_rate',
+        r = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt:format=bit_rate',
                             '-of', 'json', full], capture_output=True, text=True, timeout=60)
         j = json.loads(r.stdout or '{}')
         st = (j.get('streams') or [{}])[0]
-        return {'codec': st.get('codec_name') or '', 'w': int(st.get('width') or 0), 'h': int(st.get('height') or 0),
+        return {'codec': st.get('codec_name') or '', 'w': int(st.get('width') or 0), 'h': int(st.get('height') or 0), 'pix': st.get('pix_fmt') or '',
                 'br': float((j.get('format') or {}).get('bit_rate') or 0)}
     except (subprocess.SubprocessError, ValueError, OSError):
         return None
@@ -1151,46 +1151,68 @@ class Converter:
             with self.lock:
                 self.pct[k] = 0
             tmp = out[:-4] + '.part.mp4'
-            if self.mode == 'light':
+            urgent = k in self.urgent   # 追加した直後・今見ようとしている動画は、止めず・優先度も下げずに急いで作る
+
+            def light_cmd(gpu):
                 hw = has_videotoolbox()   # Mac の動画用ハードウェアで変換（速い）。なければソフトで
-                # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない
-                bg = ['/usr/sbin/taskpolicy', '-b'] if os.path.exists('/usr/sbin/taskpolicy') else []
+                # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない（急ぎの分は使わない）
+                bg = ['/usr/sbin/taskpolicy', '-b'] if (os.path.exists('/usr/sbin/taskpolicy') and not urgent) else []
+                pre = bg + ['nice', '-n', '5' if urgent else '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error']
+                tail = ['-fpsmax', '60',   # 240fpsなどのスロー撮影も、再生用は60fpsまでで十分
+                        '-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else [
+                        '-fpsmax', '60', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '8M', '-bufsize', '12M']
+                if gpu:   # 縮小もMacのGPUで行う（いちばん速い）
+                    sc = min(1.0, 1920 / max(info['w'], info['h']))
+                    tw, th = int(info['w'] * sc) // 2 * 2, int(info['h'] * sc) // 2 * 2
+                    return pre + ['-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld', '-i', full,
+                                  '-map', '0:v:0', '-map', '0:a:0?', '-vf', f'scale_vt=w={tw}:h={th}'] + tail + [
+                                  '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
                 turn = '' if fix is None else TURN.get(fix, '')
-                cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + (
-                       ['-noautorotate'] if fix is not None else []) + [
-                       '-i', full, '-map', '0:v:0', '-map', '0:a:0?', '-threads', '2', '-filter_threads', '2',
-                       '-vf', turn + "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + (
-                       ['-c:v', 'h264_videotoolbox', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '12M', '-profile:v', 'high'] if hw else
-                       ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '8M', '-bufsize', '12M']) + [
+                return pre + (['-hwaccel', 'videotoolbox'] if hw else []) + (['-noautorotate'] if fix is not None else []) + [
+                       '-i', full, '-map', '0:v:0', '-map', '0:a:0?'] + ([] if urgent else ['-threads', '2', '-filter_threads', '2']) + [
+                       '-vf', turn + "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'"] + tail + [
                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
-            else:
-                cmd = ['nice', '-n', '10', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', full,
-                   '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'yadif=deint=interlaced',
-                   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
-                   '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
             if self.mode == 'light':
-                def pacer():   # 家族がアプリを使っている間は一時停止（今見たい動画の分は止めない）
-                    paused = False
-                    while p.poll() is None:
-                        busy = k not in self.urgent and time.time() - ACTIVITY['t'] < QUIET
+                # GPUで縮小できるのは：回転の情報がなく（横向きのまま）、向きも直さない、8bitの動画
+                gpu_ok = bool(has_videotoolbox() and fix is None and info and info['w'] and info['h']
+                              and info.get('pix') in ('yuv420p', 'yuvj420p', 'nv12') and video_rotation(full) % 360 == 0)
+                tries = [True, False] if gpu_ok else [False]
+            else:
+                tries = [None]
+            for gpu in tries:
+                if self.mode == 'light':
+                    cmd = light_cmd(gpu)
+                else:
+                    cmd = ['nice', '-n', '10', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', full,
+                       '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'yadif=deint=interlaced',
+                       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+                       '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if self.mode == 'light':
+                    def pacer():   # 家族がアプリを使っている間は一時停止（今見たい動画・追加した直後の動画の分は止めない）
+                        paused = False
+                        while p.poll() is None:
+                            busy = k not in self.urgent and time.time() - ACTIVITY['t'] < QUIET
+                            try:
+                                if busy and not paused: p.send_signal(signal.SIGSTOP); paused = True
+                                elif not busy and paused: p.send_signal(signal.SIGCONT); paused = False
+                            except OSError:
+                                break
+                            time.sleep(1)
+                    threading.Thread(target=pacer, daemon=True).start()
+                for line in p.stdout:
+                    if line.startswith('out_time_us=') and dur:
                         try:
-                            if busy and not paused: p.send_signal(signal.SIGSTOP); paused = True
-                            elif not busy and paused: p.send_signal(signal.SIGCONT); paused = False
-                        except OSError:
-                            break
-                        time.sleep(1)
-                threading.Thread(target=pacer, daemon=True).start()
-            for line in p.stdout:
-                if line.startswith('out_time_us=') and dur:
-                    try:
-                        sec = int(line.split('=')[1]) / 1e6
-                        with self.lock:
-                            self.pct[k] = max(0, min(99, int(sec / dur * 100)))
-                    except ValueError:
-                        pass
-            err = p.stderr.read()
-            p.wait()
+                            sec = int(line.split('=')[1]) / 1e6
+                            with self.lock:
+                                self.pct[k] = max(0, min(99, int(sec / dur * 100)))
+                        except ValueError:
+                            pass
+                p.wait()
+                if p.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                    break   # できた（GPUで失敗したときだけ、次のやり方で作り直す）
+            err = p.stderr.read() if p.stderr else ''
             if p.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
                 os.replace(tmp, out)
             else:
