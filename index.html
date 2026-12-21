@@ -453,8 +453,10 @@ const mediaUrl = item => 'media/' + encPath(item.ref);
 const playUrl = item => 'play/' + encPath(item.ref);         // MP4に変換したもの（VROなど）
 const lightUrl = item => 'light/' + encPath(item.ref);       // 重い動画（4K・HEVC）の軽い版
 const mp4Name = n => n.replace(/\.[^.]+$/, '') + '.mp4';
-const thumbUrl = item => 'thumb/' + encPath(item.ref) + '?m=' + item.mtime;
-const viewUrl = item => 'view/' + encPath(item.ref) + '?m=' + item.mtime;   // 画面に合わせた大きさ（元の写真は「保存」で）
+// 向きを直したもの（fixrot）は URL を変えて、ブラウザに残っている古い（横倒しの）サムネイルを使わせない
+const rotTag = item => item.fixrot ? '&o=' + item.fixrot : '';
+const thumbUrl = item => 'thumb/' + encPath(item.ref) + '?m=' + item.mtime + rotTag(item);
+const viewUrl = item => 'view/' + encPath(item.ref) + '?m=' + item.mtime + rotTag(item);   // 画面に合わせた大きさ（元の写真は「保存」で）
 async function detectServer(){
   if (/github\.io$/.test(location.hostname)) return;
   try {
@@ -1832,7 +1834,7 @@ async function show(){
         }
       }
     }
-    v.src = useLight ? lightUrl(item) : V.url;
+    v.src = useLight ? lightUrl(item) + (item.fixrot ? '?o=' + item.fixrot : '') : V.url;
     if (lib.type === 'http' && item.light && !item.fixrot){
       const q = document.createElement('button'); q.className = 'vq';
       q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
@@ -1841,7 +1843,7 @@ async function show(){
         e.stopPropagation();
         localStorage.setItem('videoQuality', useLight ? 'original' : 'light');
         const t = v.currentTime; useLight = !useLight;
-        v.src = useLight ? lightUrl(item) : V.url;
+        v.src = useLight ? lightUrl(item) + (item.fixrot ? '?o=' + item.fixrot : '') : V.url;
         v.addEventListener('loadedmetadata', () => { v.currentTime = t; v.play().catch(() => {}); }, {once: true});
         q.textContent = useLight ? '画質：軽い版（止まりにくい）' : '画質：元の画質';
       };

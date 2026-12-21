@@ -11,7 +11,7 @@
 使い方:
   python3 album_server.py --root "/Volumes/Family_ハードディスク" --app ./app --port 8787
 """
-import argparse, hashlib, hmac, json, mimetypes, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
+import argparse, base64, hashlib, hmac, json, mimetypes, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 import urllib.request
 import signal
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -937,10 +937,26 @@ def video_rotation(full):
         pass
     return 0
 
+# 直す向き（表示したい回転）→ 回転情報を使わずに読んだ映像にかけるフィルタ
+TURN = {180: 'hflip,vflip,', 270: 'transpose=1,', 90: 'transpose=2,'}
+
+def grav_want(g):
+    """GoProの重力センサー（撮影中の平均）から、正しい向きを決める。はっきりしないときは None
+    y が大きい → 横向きに構えていた（正位置 0／逆さま 180）、x が大きい → 縦向きに構えていた（270／90）"""
+    if not g:
+        return None
+    x, y = g[0], g[1]
+    if abs(y) > 0.35 and abs(y) >= abs(x) * 1.7:
+        return 0 if y > 0 else 180
+    if abs(x) > 0.35 and abs(x) >= abs(y) * 1.7:
+        return 270 if x > 0 else 90
+    return None   # カメラを真上・真下に向けていたなど
+
 class Orient:
-    """GoPro動画ごとに「直す向き」を調べて覚えておく。直さないものは None"""
+    """GoPro動画ごとに「直す向き」を調べて覚えておく。直さないものは None
+    （GoProは録画を始めた瞬間の向きを書き込むので、途中で持ち替えたり、向きの判定がずれたりすると横倒し・逆さまになる）"""
     def __init__(self, cache_dir):
-        self.path = os.path.join(cache_dir, 'orient.json')
+        self.path = os.path.join(cache_dir, 'orient2.json')   # 2：回転情報が0の動画・縦向き（90度）も調べる版
         self.lock = threading.Lock()
         try:
             self.data = json.load(open(self.path, encoding='utf-8'))
@@ -957,7 +973,7 @@ class Orient:
             return self.data[k]
         res = None
         rot = video_rotation(full)
-        if rot % 360 != 0:   # 回転の情報が書かれている動画だけ確かめる
+        if True:   # GoProの動画（センサー記録 gpmd がある）はすべて確かめる
             try:
                 probe = find_tool('ffprobe')
                 r = subprocess.run([probe, '-v', 'error', '-show_entries', 'stream=index,codec_tag_string', '-of', 'json', full],
@@ -966,15 +982,52 @@ class Orient:
                 if idx:
                     b = subprocess.run([find_tool('ffmpeg'), '-v', 'error', '-i', full, '-map', f'0:{idx[0]}', '-c', 'copy', '-f', 'data', '-'],
                                        capture_output=True, timeout=300).stdout
-                    g = _gpmf_grav(b)
-                    if g:
-                        x, y = g[0], g[1]
-                        if abs(y) > 0.35 and abs(y) >= abs(x) * 1.7:   # 撮っている間の大半は、縦横どちらかにまっすぐ
-                            want = 0 if y > 0 else 180
-                            if want != rot % 360:
-                                res = want
+                    want = grav_want(_gpmf_grav(b))
+                    if want is not None and want != rot % 360:
+                        res = want
             except (subprocess.SubprocessError, ValueError, OSError, TypeError):
                 return None   # 調べられなかったときは保存しない
+        with self.lock:
+            self.data[k] = res
+            tmp = self.path + f'.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        return res
+
+    # ---- 写真：GoProの写真も「向き」の書き込みがずれることがある。重力センサーの記録（GravityVector）から正しい向きを決める ----
+    GOPRO_PHOTO = re.compile(r'^(GOPR|GP|G0|GX)\d.*\.jpe?g$', re.I)
+    EXIF_OF = {0: 1, 270: 6, 90: 8, 180: 3}   # 表示したい回転 → EXIF の Orientation の値
+
+    def photo(self, full):
+        """GoProの写真で、書き込まれた向きが違っていれば正しい Orientation の値を返す。直さないものは None"""
+        if not self.GOPRO_PHOTO.match(os.path.basename(full)):
+            return None
+        try:
+            st = os.stat(full)
+        except OSError:
+            return None
+        k = f'p|{full}|{st.st_size}|{int(st.st_mtime)}'
+        if k in self.data:
+            return self.data[k]
+        res = None
+        tool = find_tool('exiftool')
+        if not tool:
+            return None
+        try:
+            r = subprocess.run([tool, '-q', '-q', '-m', '-j', '-n', '-b', '-Orientation', '-GravityVector', full],
+                               capture_output=True, text=True, timeout=60)
+            j = (json.loads(r.stdout or '[]') or [{}])[0]
+            g = j.get('GravityVector')
+            if isinstance(g, str) and g.startswith('base64:'):
+                g = base64.b64decode(g[7:]).decode('ascii', 'ignore')
+            v = [float(x) for x in str(g or '').split()]
+            if len(v) >= 3 and abs(v[2]) < 0.8:   # 真下・真上に向けて撮ったもの（どちらが上か決まらない）は直さない
+                want = grav_want(v)
+                if want is not None and self.EXIF_OF[want] != int(j.get('Orientation') or 1):
+                    res = self.EXIF_OF[want]
+        except (subprocess.SubprocessError, ValueError, OSError, TypeError):
+            return None
         with self.lock:
             self.data[k] = res
             tmp = self.path + f'.{os.getpid()}.tmp'
@@ -1102,7 +1155,7 @@ class Converter:
                 hw = has_videotoolbox()   # Mac の動画用ハードウェアで変換（速い）。なければソフトで
                 # taskpolicy -b：macOS の「バックグラウンド」扱い。HDDの読み込みも控えめになり、写真の表示を邪魔しない
                 bg = ['/usr/sbin/taskpolicy', '-b'] if os.path.exists('/usr/sbin/taskpolicy') else []
-                turn = '' if fix is None else ('hflip,vflip,' if fix == 180 else '')
+                turn = '' if fix is None else TURN.get(fix, '')
                 cmd = bg + ['nice', '-n', '15', find_tool('ffmpeg'), '-nostdin', '-y', '-v', 'error'] + (['-hwaccel', 'videotoolbox'] if hw else []) + (
                        ['-noautorotate'] if fix is not None else []) + [
                        '-i', full, '-map', '0:v:0', '-map', '0:a:0?', '-threads', '2', '-filter_threads', '2',
@@ -1732,6 +1785,8 @@ class Handler(BaseHTTPRequestHandler):
                             item = {'name': e.name, 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)}
                             if kind_of(e.name):
                                 media.append((item, os.path.realpath(e.path), st))
+                                if ORIENT and kind_of(e.name) == 'image' and ORIENT.data.get(f'p|{os.path.realpath(e.path)}|{st.st_size}|{int(st.st_mtime)}'):
+                                    item['fixrot'] = 2   # 向きを直した写真（サムネイルを作り直したので、URLを変えて古いものを使わせない）
                             if ext_of(e.name) in CONV_EXT and self.server.conv:
                                 fp = os.path.realpath(e.path)
                                 self.server.conv.request(fp)
@@ -1741,7 +1796,7 @@ class Handler(BaseHTTPRequestHandler):
                                     if self.server.light.status(os.path.realpath(e.path))[0] == 'ready':
                                         item['light'] = 1   # 軽い版ができている
                                     if ORIENT and ORIENT.data.get(f'{os.path.realpath(e.path)}|{st.st_size}|{int(st.st_mtime)}') is not None:
-                                        item['fixrot'] = 1   # 向きを直した動画
+                                        item['fixrot'] = 2   # 向きを直した動画
                                 except OSError:
                                     pass
                             files.append(item)
@@ -1899,13 +1954,17 @@ def make_thumb(src, kind, out, size=THUMB):
             r = subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80' if size == THUMB else '85', '-Z', str(size), src, '--out', tmp],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             if r.returncode == 0 and os.path.exists(tmp):
+                o = ORIENT.photo(src) if ORIENT else None
+                if o and find_tool('exiftool'):   # 向きを直す写真：縮小した画像の「向き」だけを書き換える（元の写真には触れない）
+                    subprocess.run([find_tool('exiftool'), '-q', '-m', '-n', '-overwrite_original', f'-Orientation={o}', tmp],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
                 shutil.move(tmp, out); return True
         fix = ORIENT.fix(src) if (kind == 'video' and ORIENT and ext_of(src) not in CONV_EXT) else None
         if fix is not None and find_tool('ffmpeg'):   # GoProの向きを直す動画
             tmp = os.path.join(tmpdir, 't.jpg')
             for ss in ('3', '0'):
                 subprocess.run([find_tool('ffmpeg'), '-nostdin', '-v', 'error', '-noautorotate', '-ss', ss, '-i', src, '-frames:v', '1',
-                                '-vf', ('hflip,vflip,' if fix == 180 else '') + f"scale='if(gt(iw,ih),{size},-2)':'if(gt(iw,ih),-2,{size})'", '-q:v', '4', tmp],
+                                '-vf', TURN.get(fix, '') + f"scale='if(gt(iw,ih),{size},-2)':'if(gt(iw,ih),-2,{size})'", '-q:v', '4', tmp],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                 if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
                     shutil.move(tmp, out); return True
