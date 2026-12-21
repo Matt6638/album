@@ -59,14 +59,22 @@ h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;lett
 h3.grp{font-size:15px;font-weight:700;margin:26px 4px 10px;display:flex;align-items:baseline;gap:8px}
 h3.grp small{font-size:12px;color:var(--sub);font-weight:600}
 h3.grp:first-of-type{margin-top:6px}
-.albums.list{grid-template-columns:1fr;gap:6px}
-.albums.list .album{flex-direction:row;align-items:center;gap:12px;padding:6px;border-radius:12px;background:var(--panel)}
+/* リスト表示：画面の幅に合わせて複数列に並べる（iPad横置き 3〜4列・縦置き 2〜3列、iPhone 2列） */
+.albums.list{grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px}
+.albums.list .album{flex-direction:row;align-items:center;gap:12px;padding:6px;border-radius:12px;background:var(--panel);align-self:stretch}
 .albums.list .album .cover{width:64px;flex:none;border-radius:9px}
 .albums.list .album .cover .fold{font-size:22px}
 .albums.list .album .cover .hb{display:none}
 .albums.list .album .info{min-width:0;flex:1}
 .albums.list .album .t{margin-top:0;font-size:14.5px}
 .albums.list .album .h{display:none}
+@media (max-width:640px){
+  .albums.list{grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:6px}
+  .albums.list .album{gap:8px;padding:5px}
+  .albums.list .album .cover{width:46px;border-radius:7px}
+  .albums.list .album .t{font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+  .albums.list .album .d,.albums.list .album .s{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
 .album .rg{display:inline-block;margin-top:4px;font-size:11.5px;color:#c9d6ff;background:rgba(31,58,138,.35);border:1px solid #2c4a9a;border-radius:9px;padding:1px 8px;cursor:pointer}
 .album .rg.guess{color:#e6d3a3;background:rgba(120,90,20,.3);border-color:#7a6224}
 @media (max-width:640px){.vseg button{padding:7px 9px;font-size:12.5px}}
