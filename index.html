@@ -1854,7 +1854,8 @@ async function show(){
       let hideT = null;
       const flash = ms => { q.classList.remove('hide'); clearTimeout(hideT); hideT = setTimeout(() => q.classList.add('hide'), ms); };
       flash(1000);
-      stage.addEventListener('pointerdown', e => { if (e.target !== q && q.isConnected) flash(2500); });
+      stage._vqFlash = e => { if (e.target !== q && q.isConnected) flash(2500); };
+      if (!stage._vqHooked){ stage._vqHooked = true; stage.addEventListener('pointerdown', e => stage._vqFlash && stage._vqFlash(e)); }
       stage.appendChild(q);
     }
     v.onended = () => { if (V.slide) next(); };
