@@ -59,6 +59,11 @@ h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;lett
 h3.grp{font-size:15px;font-weight:700;margin:26px 4px 10px;display:flex;align-items:baseline;gap:8px}
 h3.grp small{font-size:12px;color:var(--sub);font-weight:600}
 h3.grp:first-of-type{margin-top:6px}
+/* 年別：年の見出しをはっきり区切る */
+h3.grp.yr{font-size:21px;margin:30px 4px 12px;padding-top:14px;border-top:1px solid var(--line);scroll-margin-top:84px}
+h3.grp.yr:first-of-type{border-top:0;padding-top:0}
+.yjump{display:flex;flex-wrap:wrap;gap:6px;margin:4px 2px 6px}
+.yjump button{background:var(--panel2);border:1px solid var(--line);color:var(--text);font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;cursor:pointer}
 /* リスト表示：画面の幅に合わせて複数列に並べる（iPad横置き 3〜4列・縦置き 2〜3列、iPhone 2列） */
 .albums.list{grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px}
 .albums.list .album{flex-direction:row;align-items:center;gap:12px;padding:6px;border-radius:12px;background:var(--panel);align-self:stretch}
@@ -1053,6 +1058,8 @@ async function renderFolder(){
 /* まとめ方（すべて／年別／地域別）と見え方（グリッド／リスト）は別々に選べる */
 const GROUPS = [['all', 'すべて'], ['year', '年別'], ['region', '地域別']];
 const LAYOUTS = [['grid', '▦', 'グリッド表示'], ['list', '☰', 'リスト表示']];
+// 年ごとに分けて見るのを基本にする（2026-12：家族の要望。それまで「すべて」を選んでいた端末も1回だけ年別に切り替える）
+try { if (!localStorage.getItem('albumGroupV2')){ localStorage.setItem('albumGroup', 'year'); localStorage.setItem('albumGroupV2', '1'); } } catch (e) {}
 const albumView = () => {   // まとめ方
   const old = localStorage.getItem('albumView');   // 以前の保存値（grid/list/year/region）も引き継ぐ
   const v = localStorage.getItem('albumGroup') || (old === 'year' || old === 'region' ? old : 'all');
@@ -1083,7 +1090,8 @@ function viewBar(node, dirs){
 function groupBlock(title, sub, list, node, opt = {}){
   const frag = document.createDocumentFragment();
   if (title !== null){
-    const h = document.createElement('h3'); h.className = 'grp';
+    const h = document.createElement('h3'); h.className = 'grp' + (opt.year ? ' yr' : '');
+    if (opt.year) h.id = 'yr-' + title;
     h.innerHTML = `${esc(title)} <small>${esc(sub ? sub + '・' : '')}${list.length}件</small>`; frag.appendChild(h);
   }
   if (opt.hint){ const p = document.createElement('div'); p.className = 'grp-hint'; p.textContent = opt.hint; frag.appendChild(p); }
@@ -1108,7 +1116,17 @@ async function renderDirs(node, dirs, token){
     for (const d of dirs){ const iso = parseName(d.name).iso; const k = iso ? iso.slice(0, 4) + '年' : '日付なし'; if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
     const keys = [...g.keys()].filter(k => k !== '日付なし');   // 並び順は今の並び順（新しい順／古い順）のまま
     if (g.has('日付なし')) keys.push('日付なし');
-    for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node, {list}));
+    // 年へすぐ飛べるボタン（年が3つ以上あるとき）
+    if (keys.length > 2){
+      const jb = document.createElement('div'); jb.className = 'yjump';
+      for (const k of keys){
+        const b = document.createElement('button'); b.textContent = k.replace('年', ''); b.title = k + 'へ';
+        b.onclick = () => { const h = document.getElementById('yr-' + k); if (h) h.scrollIntoView({behavior: 'smooth', block: 'start'}); };
+        jb.appendChild(b);
+      }
+      main.appendChild(jb);
+    }
+    for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node, {list, year: true}));
     return;
   }
   /* 地域別：サーバーで「手動設定 → 写真の位置情報 → アルバム名の都道府県名」の順に調べる */
