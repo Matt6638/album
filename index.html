@@ -62,8 +62,21 @@ h3.grp:first-of-type{margin-top:6px}
 /* 年別：年の見出しをはっきり区切る */
 h3.grp.yr{font-size:21px;margin:30px 4px 12px;padding-top:14px;border-top:1px solid var(--line);scroll-margin-top:84px}
 h3.grp.yr:first-of-type{border-top:0;padding-top:0}
-.yjump{display:flex;flex-wrap:wrap;gap:6px;margin:4px 2px 6px}
-.yjump button{background:var(--panel2);border:1px solid var(--line);color:var(--text);font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;cursor:pointer}
+/* アルバム一覧の上の地図（一覧にあるアルバムの宿泊先） */
+.amap{margin:0 0 14px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)}
+.amap .amh{display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:13px;color:var(--sub)}
+.amap .amh b{color:var(--text);font-size:14px}
+.amap .amh button{margin-left:auto;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:4px 10px;font-size:12.5px;cursor:pointer}
+.amap .amm{height:300px;background:#dfe6ee}
+@media (max-width:640px){.amap .amm{height:220px}}
+.amap .ami{display:flex;flex-direction:column;gap:6px;padding:8px 10px 10px}
+.amap .ami:empty{display:none}
+.amap .ami .ttl{font-size:13px;color:var(--sub)}
+.amap .ami button{display:flex;gap:10px;align-items:center;text-align:left;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:6px;cursor:pointer}
+.amap .ami img{width:48px;height:48px;object-fit:cover;border-radius:7px;background:#333;flex:none}
+.amap .ami small{display:block;color:var(--sub);font-size:12px}
+.amap .pinn{display:flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border-radius:11px;background:#1f3c88;color:#fff;font-size:11.5px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);box-sizing:border-box}
+.amap .pinn.camp{background:#2e7d4f}.amap .pinn.sel{background:#e8590c}
 /* リスト表示：画面の幅に合わせて複数列に並べる（iPad横置き 3〜4列・縦置き 2〜3列、iPhone 2列） */
 .albums.list{grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px}
 .albums.list .album{flex-direction:row;align-items:center;gap:12px;padding:6px;border-radius:12px;background:var(--panel);align-self:stretch}
@@ -1128,6 +1141,7 @@ function groupBlock(title, sub, list, node, opt = {}){
 
 async function renderDirs(node, dirs, token){
   const v = albumView(), list = albumLayout() === 'list';
+  albumMap(node, dirs, token);   // 上の方に、一覧にあるアルバムの宿泊先の地図（宿泊データがある家族だけ）
   main.appendChild(viewBar(node, dirs));
   if (dirs.length < 2 || v === 'all'){ main.appendChild(groupBlock(null, '', dirs, node, {list: list && dirs.length > 1})); return; }
   if (v === 'year'){
@@ -1135,16 +1149,6 @@ async function renderDirs(node, dirs, token){
     for (const d of dirs){ const iso = parseName(d.name).iso; const k = iso ? iso.slice(0, 4) + '年' : '日付なし'; if (!g.has(k)) g.set(k, []); g.get(k).push(d); }
     const keys = [...g.keys()].filter(k => k !== '日付なし');   // 並び順は今の並び順（新しい順／古い順）のまま
     if (g.has('日付なし')) keys.push('日付なし');
-    // 年へすぐ飛べるボタン（年が3つ以上あるとき）
-    if (keys.length > 2){
-      const jb = document.createElement('div'); jb.className = 'yjump';
-      for (const k of keys){
-        const b = document.createElement('button'); b.textContent = k.replace('年', ''); b.title = k + 'へ';
-        b.onclick = () => { const h = document.getElementById('yr-' + k); if (h) h.scrollIntoView({behavior: 'smooth', block: 'start'}); };
-        jb.appendChild(b);
-      }
-      main.appendChild(jb);
-    }
     for (const k of keys) main.appendChild(groupBlock(k, '', g.get(k), node, {list, year: true}));
     return;
   }
@@ -1177,6 +1181,82 @@ async function renderDirs(node, dirs, token){
   }
   const note = document.createElement('div'); note.className = 'empty'; note.style.padding = '18px 8px';
   note.textContent = '地域のラベルを押すと変更できます。黄色のラベルはアルバム名から推定したものです。'; main.appendChild(note);
+}
+
+/* ---- アルバム一覧の上の地図：一覧にあるアルバムの日付に泊まった宿を、地図に印で出す。印を押すとアルバムの一覧が出て、押すと開く ---- */
+let AMAP = null;   // 今出している地図（描き直すときに片付ける）
+async function albumMap(node, dirs, token, slot){
+  if (AMAP){ try { AMAP.remove(); } catch (e) {} AMAP = null; }
+  if (!SERVER || !lib || lib.type !== 'http') return;
+  const dated = dirs.map(d => Object.assign({d}, parseName(d.name))).filter(a => a.iso);
+  if (!dated.length) return;
+  const box = document.createElement('div'); box.className = 'amap';
+  if (slot) slot.replaceWith(box); else main.appendChild(box);
+  if (SERVER_STAYS === null || SERVER_STAYS === 'error') await fetchServerStays();
+  if (token !== renderToken) return;
+  if (!STAYS || !STAYS.stays){ box.remove(); return; }
+  // アルバムの日付に泊まった宿（チェックアウトの日だけ重なる前の宿は入れない）
+  const places = new Map();
+  for (const a of dated){
+    // アルバムの「泊まった夜」と宿泊の夜が重なるものだけ（2日間のアルバムの最終日に始まる次の宿泊は入れない）
+    const end = a.isoEnd || a.iso;
+    const lastNight = end > a.iso ? new Date(Date.parse(end + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10) : a.iso;
+    for (const st of STAYS.stays){
+      if (!(st.checkin <= lastNight && a.iso < st.checkout)) continue;
+      if (typeof st.lat !== 'number' || typeof st.lng !== 'number') continue;
+      const lng = st.lng < -30 ? st.lng + 360 : st.lng;   // ハワイなどは日本の東側に
+      const k = st.lat.toFixed(3) + ',' + lng.toFixed(3);
+      if (!places.has(k)) places.set(k, {lat: st.lat, lng, camp: st.kind === 'camp', items: []});
+      const pl = places.get(k);
+      if (!pl.items.some(x => x.a.d.ref === a.d.ref)) pl.items.push({a, st});
+    }
+  }
+  const nAlb = new Set([...places.values()].flatMap(p => p.items.map(x => x.a.d.ref))).size;
+  if (!places.size){ box.remove(); return; }
+  const hidden = localStorage.getItem('albumMapHide') === '1';
+  box.innerHTML = `<div class="amh">🗾 <b>宿泊先の地図</b><span>アルバム ${nAlb}件・${places.size}か所</span><button type="button">${hidden ? '地図を出す' : '地図を隠す'}</button></div>
+    ${hidden ? '' : '<div class="amm"></div><div class="ami"></div>'}`;
+  box.querySelector('.amh button').onclick = () => { localStorage.setItem('albumMapHide', hidden ? '0' : '1'); albumMapRedraw(node, dirs); };
+  if (hidden) return;
+  try { await loadLeaflet(); } catch (e) { box.querySelector('.amm').innerHTML = `<div class="mempty">地図を読み込めませんでした</div>`; return; }
+  if (token !== renderToken) return;
+  const map = L.map(box.querySelector('.amm'), {zoomSnap: 0.25, worldCopyJump: false, minZoom: 2, scrollWheelZoom: false, attributionControl: true});
+  AMAP = map;
+  map.attributionControl.setPrefix('');
+  L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {maxZoom: 18,
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>'}).addTo(map);
+  const info = box.querySelector('.ami');
+  let selMk = null;
+  const icon = (pl, sel) => L.divIcon({html: `<span class="pinn${pl.camp ? ' camp' : ''}${sel ? ' sel' : ''}">${pl.items.length > 1 ? pl.items.length : ''}</span>`,
+    className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
+  const showInfo = (pl, mk) => {
+    if (selMk) selMk.setIcon(icon(selMk._pl, false));
+    selMk = mk; mk.setIcon(icon(pl, true));
+    const its = [...pl.items].sort((x, y) => x.a.iso < y.a.iso ? 1 : -1);
+    info.innerHTML = `<div class="ttl">📍 ${esc([...new Set(its.map(x => x.st.name))].join('・'))}</div>` +
+      its.map((x, i) => `<button type="button" data-i="${i}"><img alt="" data-ref="${esc(x.a.d.ref)}"><span><b>${esc(x.a.title || x.a.d.name)}</b><small>${esc(x.a.date || '')}・${esc(x.st.name)}（${esc(stayRange(x.st))}）</small></span></button>`).join('');
+    info.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => goInto(its[+b.dataset.i].a.d));
+    // 表紙（アルバムの1枚目）を入れる
+    info.querySelectorAll('img[data-ref]').forEach(async img => {
+      try { const it = its.find(x => x.a.d.ref === img.dataset.ref); const l = await listDir(it.a.d); const m = sortMedia(l.media, 'asc')[0]; if (m) img.src = thumbUrl(m); } catch (e) {}
+    });
+  };
+  const cluster = L.markerClusterGroup({maxClusterRadius: 34, showCoverageOnHover: false, spiderfyOnMaxZoom: true,
+    iconCreateFunction: c => L.divIcon({html: `<span class="mcl">${c.getAllChildMarkers().reduce((n, m) => n + m._pl.items.length, 0)}</span>`, className: '', iconSize: [34, 34]})});
+  const pts = [];
+  for (const pl of places.values()){
+    const mk = L.marker([pl.lat, pl.lng], {icon: icon(pl, false), title: pl.items.map(x => x.a.title || x.a.d.name).join('、')});
+    mk._pl = pl; mk.on('click', () => showInfo(pl, mk));
+    cluster.addLayer(mk); pts.push([pl.lat, pl.lng]);
+  }
+  map.addLayer(cluster);
+  // まとまりを押すと、その中の宿がわかるところまで寄る
+  cluster.on('clusterclick', e => e.layer.zoomToBounds({padding: [30, 30], maxZoom: 15}));
+  if (pts.length === 1) map.setView(pts[0], 11); else map.fitBounds(pts, {padding: [26, 26], maxZoom: 11});
+  setTimeout(() => map.invalidateSize(), 60);
+}
+function albumMapRedraw(node, dirs){   // 隠す／出すを切り替えたとき、同じ場所に描き直す
+  const old = main.querySelector('.amap'); if (old) albumMap(node, dirs, renderToken, old);
 }
 
 const SRC_LABEL = {gps: '写真の位置情報から', name: 'アルバム名から推定', manual: '手動で設定', lookup: '宿・店名や予定から調べて設定'};
