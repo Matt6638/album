@@ -1299,8 +1299,9 @@ async function albumMap(node, dirs, token, slot){
     if (focusRef === d.ref && focusStep >= 2) return false;   // 3回目：開く
     if (focusRef === d.ref){   // 2回目：その宿へ拡大
       focusStep = 2;
-      if (mks.length > 1) map.flyToBounds(mks.map(m => m.getLatLng()), {padding: [30, 30], maxZoom: 11, duration: .6});
-      else map.flyTo(mks[0].getLatLng(), 11, {duration: .6});
+      // 拡大しすぎない：宿のまわり約400km四方（九州全体が見えるくらい）まで
+      const box = L.latLngBounds(mks.map(m => m.getLatLng().toBounds(400000)).reduce((acc, b) => acc.concat([b.getSouthWest(), b.getNorthEast()]), []));
+      map.flyToBounds(box, {padding: [10, 10], maxZoom: 8, duration: .6});
       note(el, '📍 拡大しました・もう一度押すと開きます');
       return true;
     }
