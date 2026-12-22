@@ -69,8 +69,8 @@ h3.grp.yr:first-of-type{border-top:0;padding-top:0}
 .amap .amh{display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:12.5px;color:var(--sub)}
 .amap .amh b{color:var(--text);font-size:14px}
 .amap .amh button{margin-left:auto;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:4px 10px;font-size:12.5px;cursor:pointer}
-.amap .amm{height:190px;background:#dfe6ee}
-@media (max-width:640px){.amap .amm{height:140px}.amap .ami{max-height:24vh}}
+.amap .amm{height:220px;background:#dfe6ee}
+@media (max-width:640px){.amap .amm{height:170px}.amap .ami{max-height:24vh}}
 .amap .ami{display:flex;flex-direction:column;gap:6px;padding:8px 10px 10px;max-height:32vh;overflow:auto}
 .amap .ami .ttl{display:flex;align-items:center;gap:6px}.amap .ami .ttl .x{margin-left:auto;background:none;border:0;color:var(--sub);font-size:16px;padding:0 4px;cursor:pointer}
 .amap .ami:empty{display:none}
@@ -1265,7 +1265,21 @@ async function albumMap(node, dirs, token, slot){
   }
   // 一覧のアルバムを押したとき：1回目は日本全体のまま、その宿にオレンジの点を出す → 2回目でその宿へ拡大 → 3回目で開く
   let focusRef = null, focusEl = null, focusStep = 0, hl = [];
-  const home = () => pts.length === 1 ? map.setView(pts[0], 11) : map.fitBounds(pts, {padding: [26, 26], maxZoom: 11});   // 一覧のすべての宿が見える大きさ
+  // 一覧の宿が見える大きさ：いちばん北の印からいちばん南の印までが、地図の上下いっぱいになるように合わせる
+  // （ハワイ・ソウルなど遠く離れた印は、横の位置合わせに使わない＝日本の宿を中心にする）
+  const home = () => {
+    if (pts.length === 1) return map.setView(pts[0], 11);
+    const med = a => { const v = [...a].sort((x, y) => x - y); return v[v.length >> 1]; };
+    const mLat = med(pts.map(p => p[0])), mLng = med(pts.map(p => p[1]));
+    let core = pts.filter(p => map.distance(p, [mLat, mLng]) < 2500000);
+    if (!core.length) core = pts;
+    const lats = core.map(p => p[0]), lngs = core.map(p => p[1]);
+    const latMin = Math.min(...lats), latMax = Math.max(...lats);
+    const lngC = (Math.min(...lngs) + Math.max(...lngs)) / 2;
+    const z = Math.min(11, map.getBoundsZoom(L.latLngBounds([latMin, lngC], [latMax, lngC]), false, L.point(16, 16)));
+    const c = map.project([latMax, lngC], z).add(map.project([latMin, lngC], z)).divideBy(2);   // 地図上（メルカトル）での上下の真ん中
+    map.setView(map.unproject(c, z), z);
+  };
   const hlIcon = L.divIcon({html: '<span class="pinn sel"></span>', className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
   const note = (el, txt) => { let t = el.querySelector('.onmapt'); if (!t){ t = document.createElement('div'); t.className = 'onmapt'; const inf = el.querySelector('.info'); if (inf) inf.appendChild(t); } t.textContent = txt; };
   const clearFocus = () => {
