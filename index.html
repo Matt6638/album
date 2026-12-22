@@ -1841,14 +1841,16 @@ async function autoSort(node, media, dirs){
   const al = albums.map(a => Object.assign({}, a, parseName(a.name))).filter(a => a.iso);
   const left = new Set(media.map(m => m.ref));
   function plan(){
-    const byAlb = new Map(), noAlb = new Map(), noDate = [];
+    const byAlb = new Map(), noAlb = new Map(), noDate = [], both = new Map();   // both：日付が2つ以上のアルバムに当てはまる（旅行中の記念日など）
     for (const m of media){
       if (!left.has(m.ref)) continue;
       if (!m.taken){ noDate.push(m); continue; }
       const day = localIso(m.taken);
       const hits = al.filter(a => day >= a.iso && day <= (a.isoEnd || a.iso));
-      if (hits.length){
-        hits.sort((x, y) => (Date.parse(x.isoEnd || x.iso) - Date.parse(x.iso)) - (Date.parse(y.isoEnd || y.iso) - Date.parse(y.iso)));
+      if (hits.length > 1){   // 自動では決めず、どちらに入れるか選んでもらう
+        const k = day + '|' + hits.map(a => a.ref).sort().join('|');
+        if (!both.has(k)) both.set(k, {day, cands: hits.sort((x, y) => x.iso < y.iso ? -1 : 1), items: []}); both.get(k).items.push(m);
+      } else if (hits.length){
         const a = hits[0]; if (!byAlb.has(a.ref)) byAlb.set(a.ref, {a, items: []}); byAlb.get(a.ref).items.push(m);
       } else { if (!noAlb.has(day)) noAlb.set(day, []); noAlb.get(day).push(m); }
     }
@@ -1859,7 +1861,7 @@ async function autoSort(node, media, dirs){
       if (last && Date.parse(dy) - Date.parse(last.to) <= 86400000){ last.to = dy; last.items.push(...noAlb.get(dy)); }
       else runs.push({from: dy, to: dy, items: [...noAlb.get(dy)]});
     }
-    return {groups: [...byAlb.values()], runs, noDate};
+    return {groups: [...byAlb.values()], runs, noDate, choose: [...both.values()]};
   }
   const fmtD = iso => { const [y, m, dd] = iso.split('-'); return `${+y}年${+m}月${+dd}日`; };
   const thumbs = items => `<div class="asth">${items.slice(0, 8).map(m => `<img src="${thumbUrl(m)}" alt="" loading="lazy">`).join('')}${items.length > 8 ? `<span>＋${items.length - 8}</span>` : ''}</div>`;
@@ -1889,17 +1891,19 @@ async function autoSort(node, media, dirs){
     await moveTo(r.items, ref);
   }
   function draw(){
-    const {groups, runs, noDate} = plan();
+    const {groups, runs, noDate, choose} = plan();
     d.innerHTML = `<h3>アルバムへ振り分ける</h3>
       <div class="mvsub">撮影日から、合うアルバムを探しました。</div>
       <div class="aslist">
         ${groups.map((g, i) => `<div class="asg"><div class="ash"><b>→ ${esc(g.a.title || g.a.name)}</b><small>${esc(g.a.date)}・${g.items.length}件</small></div>${thumbs(g.items)}
           <button class="btn primary" data-g="${i}">このアルバムに移す</button></div>`).join('')}
+        ${choose.map((c, i) => `<div class="asg"><div class="ash"><b>${esc(fmtD(c.day))}</b><small>${c.items.length}件・この日は${c.cands.length}つのアルバムに当てはまります。どちらに入れますか？</small></div>${thumbs(c.items)}
+          <span class="asbtns">${c.cands.map((a, j) => `<button class="btn" data-c="${i}" data-j="${j}">→ ${esc(a.title || a.name)}</button>`).join('')}<button class="btn" data-cp="${i}">写真を選んで分ける</button></span></div>`).join('')}
         ${runs.map((r, i) => `<div class="asg"><div class="ash"><b>${esc(fmtD(r.from) + (r.to !== r.from ? '〜' + fmtD(r.to).replace(/^\d+年/, '') : ''))}</b><small>${r.items.length}件・合うアルバムがありません</small><small class="astitle" data-t="${i}"></small></div>${thumbs(r.items)}
           <span class="asbtns"><button class="btn primary" data-ra="${i}" hidden>＋ このアルバムを作って移す</button><button class="btn" data-r="${i}">＋ 名前を入れて新しいアルバムを作る</button><button class="btn" data-rp="${i}">ほかのアルバムを選ぶ</button></span></div>`).join('')}
         ${noDate.length ? `<div class="asg"><div class="ash"><b>撮影日がわからないもの</b><small>${noDate.length}件</small></div>${thumbs(noDate)}
           <button class="btn" id="asPick">選んで移動する</button></div>` : ''}
-        ${!groups.length && !runs.length && !noDate.length ? '<div class="mvnone">振り分けるものはもうありません</div>' : ''}
+        ${!groups.length && !runs.length && !noDate.length && !choose.length ? '<div class="mvnone">振り分けるものはもうありません</div>' : ''}
       </div>
       <div class="row"><button class="btn primary" id="asAll" hidden>✨ まとめて自動でアルバム化</button><button class="btn" id="asClose">閉じる</button></div>`;
     const busy = async fn => { d.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); changed = true; } catch (e) { alert('移動できませんでした：' + e.message); } draw(); };
@@ -1913,6 +1917,10 @@ async function autoSort(node, media, dirs){
       const dest = await pickAlbum(r.items.map(m => ({type: 'media', item: m})), `${r.items.length}件をどのアルバムに移しますか`, node.ref);
       if (dest) busy(() => moveTo(r.items, dest));   // 「やめる」ならそのまま振り分け画面に戻る
     });
+    d.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { const c = choose[+b.dataset.c]; busy(() => moveTo(c.items, c.cands[+b.dataset.j].ref)); });
+    // 同じ日でも写真ごとに分けたいとき：選ぶ状態にして、下の「移動」で1枚ずつ（またはまとめて）
+    const pickMode = async () => { const ch = changed; changed = false; d.close(); if (ch) await renderFolder(); setSelect(true); toast('移す写真を選んで、下の「移動」を押してください', 3500); };
+    d.querySelectorAll('[data-cp]').forEach(b => b.onclick = pickMode);
     const pk = d.querySelector('#asPick'); if (pk) pk.onclick = async () => {
       const ch = changed; changed = false; d.close();
       if (ch) await renderFolder();   // 先に一覧を新しくしてから選ぶ状態に
