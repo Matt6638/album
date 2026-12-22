@@ -79,7 +79,9 @@ h3.grp.yr:first-of-type{border-top:0;padding-top:0}
 .amap .ami img{width:48px;height:48px;object-fit:cover;border-radius:7px;background:#333;flex:none}
 .amap .ami small{display:block;color:var(--sub);font-size:12px}
 .amap .pinn{display:flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border-radius:11px;background:#1f3c88;color:#fff;font-size:11.5px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);box-sizing:border-box}
-.amap .pinn.camp{background:#2e7d4f}.amap .pinn.sel{background:#e8590c;transform:scale(1.35);box-shadow:0 0 0 4px rgba(232,89,12,.35),0 1px 4px rgba(0,0,0,.5)}
+.amap .pinn.camp{background:#2e7d4f}
+/* 選んだ宿の印：小さなオレンジの点 */
+.amap .hldot{display:block;width:9px;height:9px;border-radius:50%;background:#ff6a00;border:1.5px solid #fff;box-shadow:0 0 0 1.5px rgba(232,89,12,.45),0 1px 2px rgba(0,0,0,.5);box-sizing:content-box}
 .album.onmap{outline:2px solid #e8590c;outline-offset:2px;border-radius:12px}
 .album .onmapt{font-size:11.5px;color:#ff9a5c;margin-top:2px}
 /* リスト表示：画面の幅に合わせて複数列に並べる（iPad横置き 3〜4列・縦置き 2〜3列、iPhone 2列） */
@@ -1256,8 +1258,9 @@ async function albumMap(node, dirs, token, slot){
     attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>'}).addTo(map);
   const info = box.querySelector('.ami');
   let selMk = null;
-  const icon = (pl, sel) => L.divIcon({html: `<span class="pinn${pl.camp ? ' camp' : ''}${sel ? ' sel' : ''}">${pl.items.length > 1 ? pl.items.length : ''}</span>`,
-    className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
+  const icon = (pl, sel) => sel
+    ? L.divIcon({html: '<span class="hldot"></span>', className: '', iconSize: [12, 12], iconAnchor: [6, 6]})
+    : L.divIcon({html: `<span class="pinn${pl.camp ? ' camp' : ''}">${pl.items.length > 1 ? pl.items.length : ''}</span>`, className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
   const showInfo = (pl, mk) => {
     if (selMk) selMk.setIcon(icon(selMk._pl, false));
     selMk = mk; mk.setIcon(icon(pl, true));
@@ -1297,7 +1300,7 @@ async function albumMap(node, dirs, token, slot){
     const c = map.project([latMax, lngC], z).add(map.project([latMin, lngC], z)).divideBy(2);   // 地図上（メルカトル）での上下の真ん中
     map.setView(map.unproject(c, z), z);
   };
-  const hlIcon = L.divIcon({html: '<span class="pinn sel"></span>', className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
+  const hlIcon = L.divIcon({html: '<span class="hldot"></span>', className: '', iconSize: [12, 12], iconAnchor: [6, 6]});
   const note = (el, txt) => { let t = el.querySelector('.onmapt'); if (!t){ t = document.createElement('div'); t.className = 'onmapt'; const inf = el.querySelector('.info'); if (inf) inf.appendChild(t); } t.textContent = txt; };
   const clearFocus = () => {
     if (focusEl){ focusEl.classList.remove('onmap'); const t = focusEl.querySelector('.onmapt'); if (t) t.remove(); }
