@@ -1192,6 +1192,23 @@ async function renderDirs(node, dirs, token){
 
 /* ---- アルバム一覧の上の地図：一覧にあるアルバムの日付に泊まった宿を、地図に印で出す。印を押すとアルバムの一覧が出て、押すと開く ---- */
 let AMAP = null;   // 今出している地図（描き直すときに片付ける）
+// 地図で寄るときの「地域」の範囲（南西・北東の緯度経度）。小さい島から順に、宿の位置が入る最初の地域を使う
+const AREAS = [
+  ['宮古島', [24.68, 125.13], [24.96, 125.48]], ['石垣・竹富・西表', [24.05, 123.65], [24.62, 124.36]],
+  ['沖縄本島', [26.05, 127.62], [26.90, 128.35]], ['奄美', [27.90, 128.90], [28.55, 129.75]],
+  ['五島列島', [32.55, 128.55], [33.35, 129.20]], ['屋久島・種子島', [30.20, 130.35], [30.90, 131.10]],
+  ['済州島', [33.15, 126.10], [33.60, 127.00]], ['オアフ島', [21.22, 201.70], [21.75, 202.40]],
+  ['佐渡', [37.75, 138.20], [38.35, 138.60]], ['淡路島', [34.15, 134.65], [34.65, 135.05]],
+  ['九州', [31.00, 129.55], [34.00, 132.10]], ['四国', [32.70, 132.00], [34.50, 134.80]],
+  ['北海道', [41.35, 139.30], [45.55, 145.85]], ['東北', [36.85, 139.10], [41.55, 142.10]],
+  ['関東', [34.85, 138.55], [37.15, 140.90]], ['中部', [34.55, 135.85], [37.85, 139.20]],
+  ['近畿', [33.40, 134.25], [35.80, 136.85]], ['中国地方', [33.70, 130.80], [35.75, 134.50]],
+  ['韓国', [33.10, 124.60], [38.60, 129.60]]
+];
+function areaOf(ll){
+  for (const [, sw, ne] of AREAS) if (ll.lat >= sw[0] && ll.lat <= ne[0] && ll.lng >= sw[1] && ll.lng <= ne[1]) return L.latLngBounds(sw, ne);
+  return ll.toBounds(150000);   // どの地域にも入らない（海外など）：まわり約150km四方
+}
 let AMAP_FOCUS = null;   // アルバムを押したとき、地図にその場所を示す（示したら true）
 addEventListener('resize', () => { const bar = document.getElementById('bar'); if (bar) document.documentElement.style.setProperty('--barH', bar.offsetHeight + 'px'); });
 async function albumMap(node, dirs, token, slot){
@@ -1299,9 +1316,10 @@ async function albumMap(node, dirs, token, slot){
     if (focusRef === d.ref && focusStep >= 2) return false;   // 3回目：開く
     if (focusRef === d.ref){   // 2回目：その宿へ拡大
       focusStep = 2;
-      // 拡大しすぎない：宿のまわり約400km四方（九州全体が見えるくらい）まで
-      const box = L.latLngBounds(mks.map(m => m.getLatLng().toBounds(400000)).reduce((acc, b) => acc.concat([b.getSouthWest(), b.getNorthEast()]), []));
-      map.flyToBounds(box, {padding: [10, 10], maxZoom: 8, duration: .6});
+      // その宿がある地域（沖縄なら沖縄本島、九州なら九州全体）が地図いっぱいになるように
+      const box = L.latLngBounds([]);
+      for (const m of mks){ const r = areaOf(m.getLatLng()); box.extend(r); }
+      map.flyToBounds(box, {padding: [6, 6], duration: .6});
       note(el, '📍 拡大しました・もう一度押すと開きます');
       return true;
     }
