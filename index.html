@@ -79,7 +79,7 @@ h3.grp.yr:first-of-type{border-top:0;padding-top:0}
 .amap .ami img{width:48px;height:48px;object-fit:cover;border-radius:7px;background:#333;flex:none}
 .amap .ami small{display:block;color:var(--sub);font-size:12px}
 .amap .pinn{display:flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border-radius:11px;background:#1f3c88;color:#fff;font-size:11.5px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);box-sizing:border-box}
-.amap .pinn.camp{background:#2e7d4f}
+.amap .pinn.camp{background:#2e7d4f}.amap .pinn.visit{background:#8a3ffc}   /* 行き先・お店（泊まっていない） */
 /* 選んだ宿の印：小さなオレンジの点 */
 .amap .hldot{display:block;width:9px;height:9px;border-radius:50%;background:#ff6a00;border:1.5px solid #fff;box-shadow:0 0 0 1.5px rgba(232,89,12,.45),0 1px 2px rgba(0,0,0,.5);box-sizing:content-box}
 .album.onmap{outline:2px solid #e8590c;outline-offset:2px;border-radius:12px}
@@ -1235,7 +1235,7 @@ async function albumMap(node, dirs, token, slot){
       if (typeof st.lat !== 'number' || typeof st.lng !== 'number') continue;
       const lng = st.lng < -30 ? st.lng + 360 : st.lng;   // ハワイなどは日本の東側に
       const k = st.lat.toFixed(3) + ',' + lng.toFixed(3);
-      if (!places.has(k)) places.set(k, {lat: st.lat, lng, camp: st.kind === 'camp', items: []});
+      if (!places.has(k)) places.set(k, {lat: st.lat, lng, camp: st.kind === 'camp', visit: st.kind === 'visit', items: []});
       const pl = places.get(k);
       if (!pl.items.some(x => x.a.d.ref === a.d.ref)) pl.items.push({a, st});
     }
@@ -1260,7 +1260,7 @@ async function albumMap(node, dirs, token, slot){
   let selMk = null;
   const icon = (pl, sel) => sel
     ? L.divIcon({html: '<span class="hldot"></span>', className: '', iconSize: [12, 12], iconAnchor: [6, 6]})
-    : L.divIcon({html: `<span class="pinn${pl.camp ? ' camp' : ''}">${pl.items.length > 1 ? pl.items.length : ''}</span>`, className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
+    : L.divIcon({html: `<span class="pinn${pl.camp ? ' camp' : ''}${pl.visit ? ' visit' : ''}">${pl.items.length > 1 ? pl.items.length : ''}</span>`, className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
   const showInfo = (pl, mk) => {
     if (selMk) selMk.setIcon(icon(selMk._pl, false));
     selMk = mk; mk.setIcon(icon(pl, true));
@@ -2389,7 +2389,7 @@ const stayLabel = s => yymmdd(s.checkin) + '_' + s.name;
 function staysOn(iso, isoEnd){
   if (!STAYS) return [];
   const end = isoEnd || iso;
-  return STAYS.stays.filter(s => s.checkin <= end && iso <= s.checkout).sort((a, b) => a.checkin < b.checkin ? -1 : 1);
+  return STAYS.stays.filter(s => s.kind !== 'visit' && s.checkin <= end && iso <= s.checkout).sort((a, b) => a.checkin < b.checkin ? -1 : 1);
 }
 function fmtJpDate(iso){ return `${+iso.slice(0, 4)}年${+iso.slice(5, 7)}月${+iso.slice(8, 10)}日`; }
 function stayRange(s){
@@ -2751,7 +2751,7 @@ function buildMapData(){
 }
 function renderMapList(){
   const y = $('#mYear').value;
-  M.list = STAYS.stays.filter(s => !y || s.checkin.startsWith(y)).sort((a, b) => a.checkin < b.checkin ? 1 : -1);
+  M.list = STAYS.stays.filter(s => s.kind !== 'visit' && (!y || s.checkin.startsWith(y)))   // 行き先・お店（visit）は宿泊マップには出さない.sort((a, b) => a.checkin < b.checkin ? 1 : -1);
   // 同じ場所の宿泊を1つの印にまとめる
   const places = new Map();
   M.list.forEach((s, i) => {
