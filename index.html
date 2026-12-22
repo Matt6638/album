@@ -64,12 +64,15 @@ h3.grp.yr{font-size:21px;margin:30px 4px 12px;padding-top:14px;border-top:1px so
 h3.grp.yr:first-of-type{border-top:0;padding-top:0}
 /* アルバム一覧の上の地図（一覧にあるアルバムの宿泊先） */
 .amap{margin:0 0 14px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)}
-.amap .amh{display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:13px;color:var(--sub)}
+/* 下へスクロールしても地図は上に残す（上の帯のすぐ下に固定） */
+.amap.stick{position:sticky;top:calc(var(--barH,54px) + 6px);z-index:8;box-shadow:0 6px 16px rgba(0,0,0,.45)}
+.amap .amh{display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:12.5px;color:var(--sub)}
 .amap .amh b{color:var(--text);font-size:14px}
 .amap .amh button{margin-left:auto;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:4px 10px;font-size:12.5px;cursor:pointer}
-.amap .amm{height:300px;background:#dfe6ee}
-@media (max-width:640px){.amap .amm{height:220px}}
-.amap .ami{display:flex;flex-direction:column;gap:6px;padding:8px 10px 10px}
+.amap .amm{height:190px;background:#dfe6ee}
+@media (max-width:640px){.amap .amm{height:140px}.amap .ami{max-height:24vh}}
+.amap .ami{display:flex;flex-direction:column;gap:6px;padding:8px 10px 10px;max-height:32vh;overflow:auto}
+.amap .ami .ttl{display:flex;align-items:center;gap:6px}.amap .ami .ttl .x{margin-left:auto;background:none;border:0;color:var(--sub);font-size:16px;padding:0 4px;cursor:pointer}
 .amap .ami:empty{display:none}
 .amap .ami .ttl{font-size:13px;color:var(--sub)}
 .amap .ami button{display:flex;gap:10px;align-items:center;text-align:left;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:6px;cursor:pointer}
@@ -1186,6 +1189,7 @@ async function renderDirs(node, dirs, token){
 
 /* ---- アルバム一覧の上の地図：一覧にあるアルバムの日付に泊まった宿を、地図に印で出す。印を押すとアルバムの一覧が出て、押すと開く ---- */
 let AMAP = null;   // 今出している地図（描き直すときに片付ける）
+addEventListener('resize', () => { const bar = document.getElementById('bar'); if (bar) document.documentElement.style.setProperty('--barH', bar.offsetHeight + 'px'); });
 async function albumMap(node, dirs, token, slot){
   if (AMAP){ try { AMAP.remove(); } catch (e) {} AMAP = null; }
   if (!SERVER || !lib || lib.type !== 'http') return;
@@ -1219,6 +1223,8 @@ async function albumMap(node, dirs, token, slot){
     ${hidden ? '' : '<div class="amm"></div><div class="ami"></div>'}`;
   box.querySelector('.amh button').onclick = () => { localStorage.setItem('albumMapHide', hidden ? '0' : '1'); albumMapRedraw(node, dirs); };
   if (hidden) return;
+  box.classList.add('stick');
+  const bar = $('#bar'); if (bar) document.documentElement.style.setProperty('--barH', bar.offsetHeight + 'px');
   try { await loadLeaflet(); } catch (e) { box.querySelector('.amm').innerHTML = `<div class="mempty">地図を読み込めませんでした</div>`; return; }
   if (token !== renderToken) return;
   const map = L.map(box.querySelector('.amm'), {zoomSnap: 0.25, worldCopyJump: false, minZoom: 2, scrollWheelZoom: false, attributionControl: true});
@@ -1234,9 +1240,10 @@ async function albumMap(node, dirs, token, slot){
     if (selMk) selMk.setIcon(icon(selMk._pl, false));
     selMk = mk; mk.setIcon(icon(pl, true));
     const its = [...pl.items].sort((x, y) => x.a.iso < y.a.iso ? 1 : -1);
-    info.innerHTML = `<div class="ttl">📍 ${esc([...new Set(its.map(x => x.st.name))].join('・'))}</div>` +
+    info.innerHTML = `<div class="ttl">📍 ${esc([...new Set(its.map(x => x.st.name))].join('・'))}<button type="button" class="x" title="閉じる">✕</button></div>` +
       its.map((x, i) => `<button type="button" data-i="${i}"><img alt="" data-ref="${esc(x.a.d.ref)}"><span><b>${esc(x.a.title || x.a.d.name)}</b><small>${esc(x.a.date || '')}・${esc(x.st.name)}（${esc(stayRange(x.st))}）</small></span></button>`).join('');
     info.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => goInto(its[+b.dataset.i].a.d));
+    info.querySelector('.x').onclick = () => { info.innerHTML = ''; if (selMk){ selMk.setIcon(icon(selMk._pl, false)); selMk = null; } };
     // 表紙（アルバムの1枚目）を入れる
     info.querySelectorAll('img[data-ref]').forEach(async img => {
       try { const it = its.find(x => x.a.d.ref === img.dataset.ref); const l = await listDir(it.a.d); const m = sortMedia(l.media, 'asc')[0]; if (m) img.src = thumbUrl(m); } catch (e) {}
