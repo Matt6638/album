@@ -276,7 +276,8 @@ dialog#asDlg::backdrop,dialog#mvDlg::backdrop{background:rgba(0,0,0,.6)}
 .ftools .fhint{flex-basis:100%;font-size:12.5px;color:var(--sub);margin-top:2px}
 .aslist{max-height:62vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
 .asg{border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
-.ash{display:flex;flex-direction:column;gap:2px}.ash small{color:var(--sub);font-size:12px}
+.ash{display:flex;flex-direction:column;gap:2px}.ash small{color:var(--sub);font-size:12px}.ash .astitle{color:#8fb3ff}
+.asbtns{display:flex;flex-wrap:wrap;gap:6px}
 .asth{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.asth img{width:52px;height:52px;object-fit:cover;border-radius:6px;background:var(--panel2)}.asth span{font-size:12px;color:var(--sub);padding:0 4px}
 dialog#mvDlg,dialog#asDlg{max-height:92vh}
 .mvh{font-size:12px;font-weight:700;color:var(--sub);padding:10px 10px 4px}
@@ -1580,6 +1581,7 @@ function makeFolder(node, choices, onMade, pre){
   const from = $('#mkFrom'), to = $('#mkTo'), title = $('#mkTitle'), nod = $('#mkNoDate');
   if (pre && pre.from){ from.value = pre.from; to.value = pre.to || pre.from; }
   let touched = false, reqNo = 0;
+  if (pre && pre.title){ title.value = pre.title; touched = true; }
   const name = () => {
     const t = title.value.trim();
     if (nod.checked) return t;
@@ -1862,6 +1864,23 @@ async function autoSort(node, media, dirs){
     toast(`${j.done.length}件を「${dest.split('/').pop()}」に移しました`);
   }
   let changed = false;
+  // 合うアルバムがない日のタイトル：カレンダーの予定（宿・行き先）から付ける。わからなければ空
+  const titleCache = new Map();
+  async function autoTitle(r){
+    const k = r.from + '|' + r.to;
+    if (!titleCache.has(k)) titleCache.set(k, (async () => {
+      try { const res = await fetch(`api/places?from=${r.from}&to=${r.to}`, {cache: 'no-store'}); const j = await res.json();
+        if (j.available && j.events && j.events.length){ const e = j.events[0]; return (e.place || e.title || '').replace(/[\\/:*?"<>|]/g, ' ').trim(); } } catch (e) {}
+      return '';
+    })());
+    return titleCache.get(k);
+  }
+  async function makeAndMove(r, t){
+    const j = await postJson('api/mkdir', {path: base.ref, name: albumPrefix(r.from, r.to) + '_' + t});
+    const ref = base.ref ? base.ref + '/' + j.name : j.name;
+    al.push(Object.assign({name: j.name, ref}, parseName(j.name)));
+    await moveTo(r.items, ref);
+  }
   function draw(){
     const {groups, runs, noDate} = plan();
     d.innerHTML = `<h3>アルバムへ振り分ける</h3>
@@ -1869,18 +1888,18 @@ async function autoSort(node, media, dirs){
       <div class="aslist">
         ${groups.map((g, i) => `<div class="asg"><div class="ash"><b>→ ${esc(g.a.title || g.a.name)}</b><small>${esc(g.a.date)}・${g.items.length}件</small></div>${thumbs(g.items)}
           <button class="btn primary" data-g="${i}">このアルバムに移す</button></div>`).join('')}
-        ${runs.map((r, i) => `<div class="asg"><div class="ash"><b>${esc(fmtD(r.from) + (r.to !== r.from ? '〜' + fmtD(r.to).replace(/^\d+年/, '') : ''))}</b><small>${r.items.length}件・合うアルバムがありません</small></div>${thumbs(r.items)}
-          <button class="btn" data-r="${i}">＋ この日付で新しいアルバムを作って移す</button><button class="btn" data-rp="${i}">ほかのアルバムを選ぶ</button></div>`).join('')}
+        ${runs.map((r, i) => `<div class="asg"><div class="ash"><b>${esc(fmtD(r.from) + (r.to !== r.from ? '〜' + fmtD(r.to).replace(/^\d+年/, '') : ''))}</b><small>${r.items.length}件・合うアルバムがありません</small><small class="astitle" data-t="${i}"></small></div>${thumbs(r.items)}
+          <span class="asbtns"><button class="btn primary" data-ra="${i}" hidden>＋ このアルバムを作って移す</button><button class="btn" data-r="${i}">＋ 名前を入れて新しいアルバムを作る</button><button class="btn" data-rp="${i}">ほかのアルバムを選ぶ</button></span></div>`).join('')}
         ${noDate.length ? `<div class="asg"><div class="ash"><b>撮影日がわからないもの</b><small>${noDate.length}件</small></div>${thumbs(noDate)}
           <button class="btn" id="asPick">選んで移動する</button></div>` : ''}
         ${!groups.length && !runs.length && !noDate.length ? '<div class="mvnone">振り分けるものはもうありません</div>' : ''}
       </div>
-      <div class="row">${groups.length > 1 ? '<button class="btn primary" id="asAll">合うアルバムにすべて移す</button>' : ''}<button class="btn" id="asClose">閉じる</button></div>`;
+      <div class="row"><button class="btn primary" id="asAll" hidden>✨ まとめて自動でアルバム化</button><button class="btn" id="asClose">閉じる</button></div>`;
     const busy = async fn => { d.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); changed = true; } catch (e) { alert('移動できませんでした：' + e.message); } draw(); };
     d.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { const g = groups[+b.dataset.g]; busy(() => moveTo(g.items, g.a.ref)); });
     d.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
       const r = runs[+b.dataset.r];
-      makeFolder({ref: base.ref, name: base.name}, null, async ref => { if (ref){ await busy(() => moveTo(r.items, ref)); al.push(Object.assign({name: ref.split('/').pop(), ref}, parseName(ref.split('/').pop()))); draw(); } }, {from: r.from, to: r.to});
+      makeFolder({ref: base.ref, name: base.name}, null, async ref => { if (ref){ await busy(() => moveTo(r.items, ref)); al.push(Object.assign({name: ref.split('/').pop(), ref}, parseName(ref.split('/').pop()))); draw(); } }, {from: r.from, to: r.to, title: d.querySelector(`.astitle[data-t="${b.dataset.r}"]`).dataset.title || ''});
     });
     d.querySelectorAll('[data-rp]').forEach(b => b.onclick = async () => {
       const r = runs[+b.dataset.rp];
@@ -1892,7 +1911,20 @@ async function autoSort(node, media, dirs){
       if (ch) await renderFolder();   // 先に一覧を新しくしてから選ぶ状態に
       setSelect(true); toast('移す写真を選んで、下の「移動」を押してください', 3500);
     };
-    const all = d.querySelector('#asAll'); if (all) all.onclick = () => busy(async () => { for (const g of groups) await moveTo(g.items, g.a.ref); });
+    // 予定から名前が付く日は、ボタン1つで作って移せる
+    const titled = new Map();
+    const showAll = () => { const n = groups.length + titled.size; const all = d.querySelector('#asAll'); if (all){ all.hidden = n < 2; all.textContent = `✨ まとめて自動でアルバム化（${n}アルバム）`; } };
+    showAll();
+    runs.forEach(async (r, i) => {
+      const t = await autoTitle(r); const el = d.querySelector(`.astitle[data-t="${i}"]`); if (!el || !t) return;
+      el.dataset.title = t; el.textContent = `予定から：「${albumPrefix(r.from, r.to)}_${t}」を作って移せます`;
+      const ra = d.querySelector(`[data-ra="${i}"]`); ra.hidden = false; ra.onclick = () => busy(() => makeAndMove(r, t));
+      titled.set(i, t); showAll();
+    });
+    d.querySelector('#asAll').onclick = () => busy(async () => {
+      for (const g of groups) await moveTo(g.items, g.a.ref);
+      for (const [i, t] of titled) await makeAndMove(runs[i], t);
+    });
     d.querySelector('#asClose').onclick = () => d.close();
   }
   const onClose = () => { if (changed) renderFolder(); changed = false; };
