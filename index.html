@@ -1268,9 +1268,20 @@ async function albumMap(node, dirs, token, slot){
   const home = () => pts.length === 1 ? map.setView(pts[0], 11) : map.fitBounds(pts, {padding: [26, 26], maxZoom: 11});   // 一覧のすべての宿が見える大きさ
   const hlIcon = L.divIcon({html: '<span class="pinn sel"></span>', className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
   const note = (el, txt) => { let t = el.querySelector('.onmapt'); if (!t){ t = document.createElement('div'); t.className = 'onmapt'; const inf = el.querySelector('.info'); if (inf) inf.appendChild(t); } t.textContent = txt; };
+  const clearFocus = () => {
+    if (focusEl){ focusEl.classList.remove('onmap'); const t = focusEl.querySelector('.onmapt'); if (t) t.remove(); }
+    hl.forEach(m => map.removeLayer(m)); hl = [];
+  };
   AMAP_FOCUS = (d, el) => {
+    if (!AMAP) return false;
     const mks = byRef.get(d.ref);
-    if (!mks || !AMAP) return false;
+    if (focusRef === d.ref && focusStep >= 2) return false;   // 最後：開く
+    if (!mks){   // 地図に宿泊先がないアルバムも、1回目では開かずに知らせる（押すたびに動きが変わらないように）
+      clearFocus(); info.innerHTML = '';
+      focusRef = d.ref; focusEl = el; focusStep = 2; el.classList.add('onmap');
+      note(el, '📍 この日の宿泊先は地図にありません・もう一度押すと開きます');
+      return true;
+    }
     if (focusRef === d.ref && focusStep >= 2) return false;   // 3回目：開く
     if (focusRef === d.ref){   // 2回目：その宿へ拡大
       focusStep = 2;
@@ -1280,9 +1291,8 @@ async function albumMap(node, dirs, token, slot){
       return true;
     }
     // 1回目：日本全体（一覧のすべての宿が見える大きさ）のまま、オレンジの点を出す
-    if (focusEl){ focusEl.classList.remove('onmap'); const t = focusEl.querySelector('.onmapt'); if (t) t.remove(); }
+    clearFocus();
     focusRef = d.ref; focusEl = el; focusStep = 1; el.classList.add('onmap');
-    hl.forEach(m => map.removeLayer(m));
     hl = mks.map(m => L.marker(m.getLatLng(), {icon: hlIcon, zIndexOffset: 2000, interactive: false}).addTo(map));
     home();
     showInfo(mks[0]._pl, mks[0]);
