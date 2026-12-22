@@ -1263,24 +1263,36 @@ async function albumMap(node, dirs, token, slot){
     cluster.addLayer(mk); pts.push([pl.lat, pl.lng]);
     for (const x of pl.items){ if (!byRef.has(x.a.d.ref)) byRef.set(x.a.d.ref, []); byRef.get(x.a.d.ref).push(mk); }
   }
-  // 一覧のアルバムを押したとき：地図をその宿へ動かして、印をオレンジにする（同じアルバムをもう一度押したら開く）
-  let focusRef = null, focusEl = null;
+  // 一覧のアルバムを押したとき：1回目は日本全体のまま、その宿にオレンジの点を出す → 2回目でその宿へ拡大 → 3回目で開く
+  let focusRef = null, focusEl = null, focusStep = 0, hl = [];
+  const home = () => pts.length === 1 ? map.setView(pts[0], 11) : map.fitBounds(pts, {padding: [26, 26], maxZoom: 11});   // 一覧のすべての宿が見える大きさ
+  const hlIcon = L.divIcon({html: '<span class="pinn sel"></span>', className: '', iconSize: [22, 22], iconAnchor: [11, 11]});
+  const note = (el, txt) => { let t = el.querySelector('.onmapt'); if (!t){ t = document.createElement('div'); t.className = 'onmapt'; const inf = el.querySelector('.info'); if (inf) inf.appendChild(t); } t.textContent = txt; };
   AMAP_FOCUS = (d, el) => {
     const mks = byRef.get(d.ref);
-    if (!mks || !AMAP || focusRef === d.ref) return false;
+    if (!mks || !AMAP) return false;
+    if (focusRef === d.ref && focusStep >= 2) return false;   // 3回目：開く
+    if (focusRef === d.ref){   // 2回目：その宿へ拡大
+      focusStep = 2;
+      if (mks.length > 1) map.flyToBounds(mks.map(m => m.getLatLng()), {padding: [30, 30], maxZoom: 11, duration: .6});
+      else map.flyTo(mks[0].getLatLng(), 11, {duration: .6});
+      note(el, '📍 拡大しました・もう一度押すと開きます');
+      return true;
+    }
+    // 1回目：日本全体（一覧のすべての宿が見える大きさ）のまま、オレンジの点を出す
     if (focusEl){ focusEl.classList.remove('onmap'); const t = focusEl.querySelector('.onmapt'); if (t) t.remove(); }
-    focusRef = d.ref; focusEl = el; el.classList.add('onmap');
-    const t = document.createElement('div'); t.className = 'onmapt'; t.textContent = '📍 地図に表示中・もう一度押すと開きます';
-    const inf = el.querySelector('.info'); if (inf) inf.appendChild(t);
-    const mk = mks[0];
-    if (mks.length > 1) map.fitBounds(mks.map(m => m.getLatLng()), {padding: [30, 30], maxZoom: 12});
-    cluster.zoomToShowLayer(mk, () => { if (mks.length === 1) map.setView(mk.getLatLng(), Math.max(map.getZoom(), 10)); showInfo(mk._pl, mk); });
+    focusRef = d.ref; focusEl = el; focusStep = 1; el.classList.add('onmap');
+    hl.forEach(m => map.removeLayer(m));
+    hl = mks.map(m => L.marker(m.getLatLng(), {icon: hlIcon, zIndexOffset: 2000, interactive: false}).addTo(map));
+    home();
+    showInfo(mks[0]._pl, mks[0]);
+    note(el, '📍 地図に表示中・もう一度押すと拡大します');
     return true;
   };
   map.addLayer(cluster);
   // まとまりを押すと、その中の宿がわかるところまで寄る
   cluster.on('clusterclick', e => e.layer.zoomToBounds({padding: [30, 30], maxZoom: 15}));
-  if (pts.length === 1) map.setView(pts[0], 11); else map.fitBounds(pts, {padding: [26, 26], maxZoom: 11});
+  home();
   setTimeout(() => map.invalidateSize(), 60);
 }
 function albumMapRedraw(node, dirs){   // 隠す／出すを切り替えたとき、同じ場所に描き直す
