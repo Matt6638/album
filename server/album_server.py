@@ -502,6 +502,7 @@ PREFS = ['北海道', '青森県', '岩手県', '宮城県', '秋田県', '山�
          '愛知県', '三重県', '滋賀県', '京都府', '大阪府', '兵庫県', '奈良県', '和歌山県', '鳥取県', '島根県', '岡山県',
          '広島県', '山口県', '徳島県', '香川県', '愛媛県', '高知県', '福岡県', '佐賀県', '長崎県', '熊本県', '大分県',
          '宮崎県', '鹿児島県', '沖縄県']   # 順番は都道府県コード（01〜47）の順
+COLL_NAME = '.album-collections.json'   # 人物フォルダごとの「アルバム集」（結びの日だけ、など）。アルバムは動かさず名前だけを持つ
 META_NAME = '.album-meta.json'   # アルバムごとの手動設定（地域）。隠しファイルなので一覧には出ない
 
 # よく知られた地名 → 都道府県（または国）。どこにあるか紛れのないものだけ（「富士」のように複数の県にまたがるものは入れない）
@@ -639,6 +640,56 @@ class Geo:
                 res = {}
         self._put(k, res)
         return res
+
+def coll_clean(cols):
+    out, ids = [], set()
+    for c in cols:
+        if not isinstance(c, dict): continue
+        name = clean_name(str(c.get('name', '')))[:60]
+        if not name: continue
+        cid = re.sub(r'[^0-9a-z]', '', str(c.get('id', '')))[:24] or secrets.token_hex(6)
+        if cid in ids: cid = secrets.token_hex(6)
+        ids.add(cid)
+        lst = lambda k: [str(x)[:300] for x in (c.get(k) or []) if isinstance(x, str) and x and not x.startswith('.') and '..' not in x][:2000]
+        out.append({'id': cid, 'name': name, 'keyword': str(c.get('keyword', '')).strip()[:60], 'refs': lst('refs'), 'exclude': lst('exclude')})
+    return out
+
+def coll_load(root, top):
+    try:
+        j = json.load(open(os.path.join(root, top, COLL_NAME), encoding='utf-8'))
+        return coll_clean(j.get('collections') or [])
+    except (OSError, ValueError, AttributeError):
+        return []
+
+def coll_write(root, top, cols):
+    p = os.path.join(root, top, COLL_NAME)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'collections': cols}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+def coll_rename(root, old_rel, new_rel):
+    """アルバムの名前変更・移動に合わせて、アルバム集の中の名前も書き換える（別の人物フォルダへ移したら外す）"""
+    try:
+        ot, _, orest = old_rel.partition('/')
+        nt, _, nrest = (new_rel or '').partition('/')
+        if not orest: return
+        with NAME_LOCK:
+            cols = coll_load(root, ot)
+            if not cols: return
+            ch = False
+            for c in cols:
+                for k in ('refs', 'exclude'):
+                    new = []
+                    for r in c[k]:
+                        if r == orest or r.startswith(orest + '/'):
+                            ch = True
+                            if nt == ot and nrest: new.append(nrest + r[len(orest):])
+                        else: new.append(r)
+                    c[k] = list(dict.fromkeys(new))
+            if ch: coll_write(root, ot, cols)
+    except OSError:
+        pass
 
 def album_region(full, name, tk, geo):
     """アルバムの地域。手動設定 → 写真の位置情報 → アルバム名の都道府県名 の順。わからなければ None"""
@@ -1362,6 +1413,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_rename(self.read_json())
             if path == '/api/region':
                 return self.api_set_region(self.read_json())
+            if path == '/api/collections':
+                return self.api_save_collections(self.read_json())
         except (BrokenPipeError, ConnectionResetError):
             return
         if not a or path not in ('/api/login', '/api/setup', '/api/logout'):
@@ -1655,6 +1708,8 @@ class Handler(BaseHTTPRequestHandler):
                     os.rename(full, os.path.join(dest, final))
                 done.append(rel)
                 moved.append({'from': rel, 'to': (dest_rel + '/' if dest_rel else '') + final})   # 「元に戻す」用
+                if os.path.isdir(os.path.join(dest, final)):
+                    coll_rename(self.server.root, rel, (dest_rel + '/' if dest_rel else '') + final)
                 if final != name:
                     renamed.append(f'{name} → {final}')
             except OSError as ex:
@@ -1679,7 +1734,25 @@ class Handler(BaseHTTPRequestHandler):
                 os.rename(full, new)
             except OSError as e:
                 return self.send_json({'error': '名前を変えられませんでした（' + type(e).__name__ + '）'}, 500)
+        if isdir:
+            old_rel = '/'.join(p for p in str(body.get('path', '')).split('/') if p)
+            coll_rename(self.server.root, old_rel, '/'.join(old_rel.split('/')[:-1] + [name]))
         self.send_json({'ok': True, 'name': name})
+
+    def api_save_collections(self, body):
+        top = str(body.get('path', '')).strip('/')
+        if not top or '/' in top:
+            return self.send_json({'error': '人物のフォルダを選んでください'}, 400)
+        d, err = self.write_dir(top)
+        if err:
+            return self.send_json({'error': err[1]}, err[0])
+        cols = body.get('collections')
+        if not isinstance(cols, list) or len(cols) > 200:
+            return self.send_json({'error': '内容が正しくありません'}, 400)
+        out = coll_clean(cols)
+        with NAME_LOCK:
+            coll_write(self.server.root, top, out)
+        self.send_json({'ok': True, 'collections': out})
 
     def safe_path(self, rel, base):
         """base の中にあるパスだけを許可する（.. や隠しファイル、シンボリックリンクでの抜け出しを防ぐ）"""
@@ -1721,6 +1794,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_places(q)
             if path == '/api/stays':
                 return self.api_stays(q)
+            if path == '/api/collections':
+                rel = q.get('path', [''])[0]
+                if not rel or '/' in rel.strip('/') or not self.allowed(rel):
+                    return self.send_json({'error': 'ログインしてください'}, 401)
+                return self.send_json({'collections': coll_load(self.server.root, rel.strip('/'))})
             if path == '/api/regions':
                 rel = q.get('path', [''])[0]
                 if not self.allowed(rel):

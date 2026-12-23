@@ -49,6 +49,15 @@ h2.sec{font-size:13px;color:var(--sub);font-weight:600;margin:20px 4px 12px;lett
 .grp-hint{font-size:12.5px;color:var(--sub);margin:-4px 4px 10px}
 .toast .undo{margin-left:12px;background:none;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:8px;padding:2px 10px;font-size:13px;cursor:pointer}
 /* アルバム一覧の表示切替（グリッド／リスト／年別／地域別） */
+.collbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:14px 4px 0}
+.collbar .cl{font-size:13px;color:var(--sub);margin-right:2px}
+.collbar .chip{border:1px solid var(--line, #3a3a3a);background:none;color:var(--text);border-radius:999px;padding:6px 12px;font-size:14px;cursor:pointer}
+.collbar .chip small{color:var(--sub);margin-left:3px}
+.collbar .chip.on{background:#1f3a5f;border-color:#1f3a5f;color:#fff}.collbar .chip.on small{color:#cfe0f5}
+.collbar .chip.add{border-style:dashed;color:var(--sub)}
+.colldlg label{display:block;font-size:13px;color:var(--sub);margin:12px 0 4px}
+.colldlg input[type=text]{width:100%;box-sizing:border-box;font-size:16px;padding:9px 10px;border-radius:8px;border:1px solid var(--line, #444);background:var(--bg, #111);color:var(--text)}
+.colldlg .cprev{font-size:13px;color:var(--sub);margin-top:8px;max-height:140px;overflow:auto;line-height:1.6}
 .vbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:20px 4px 12px}
 .vbar h2.sec{margin:0;flex:1 1 auto}
 .vseg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel2)}
@@ -1071,7 +1080,11 @@ async function renderFolder(){
   if (!dirs.length && !media.length && !docs.length){
     main.insertAdjacentHTML('beforeend', '<div class="empty">このフォルダにはファイルもフォルダもありません。</div>'); return;
   }
-  if (dirs.length) await renderDirs(node, dirs, token);
+  if (dirs.length){
+    const c = collOK(node) ? await collPrep(node, dirs) : null;   // 人物フォルダでは「アルバム集」で絞り込める
+    if (token !== renderToken) return;
+    await renderDirs(node, c ? c.shown : dirs, token, c);
+  }
   if (token !== renderToken) return;
   if (media.length){
     const p = media.filter(m => m.kind === 'image').length, v = media.length - p;
@@ -1111,10 +1124,10 @@ const REGION_GROUP = ['北海道', '東北', '関東', '中部', '近畿', '中�
 const prefArea = i => i < 1 ? 0 : i < 7 ? 1 : i < 14 ? 2 : i < 23 ? 3 : i < 30 ? 4 : i < 35 ? 5 : i < 39 ? 6 : 7;   // 都道府県コード順の地方
 let PREFS = [];
 
-function viewBar(node, dirs){
+function viewBar(node, dirs, title){
   const bar = document.createElement('div'); bar.className = 'vbar';
   const v = albumView(), lay = albumLayout(), views = GROUPS.filter(([k]) => k !== 'region' || (lib && lib.type === 'http'));
-  bar.innerHTML = `<h2 class="sec">${SERVER ? 'フォルダ' : 'アルバム'}（${dirs.length}）</h2>
+  bar.innerHTML = `<h2 class="sec">${title ? '📚 ' + esc(title) : SERVER ? 'フォルダ' : 'アルバム'}（${dirs.length}）</h2>
     ${dirs.length > 1 ? `<div class="vseg" role="tablist">${views.map(([k, l]) => `<button data-v="${k}" class="${k === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="vseg" role="tablist">${LAYOUTS.map(([k, l, t]) => `<button data-l="${k}" title="${t}" aria-label="${t}" class="${k === lay ? 'on' : ''}">${l}</button>`).join('')}</div>
     <select id="sortSel" title="アルバムの並び順"><option value="auto">自動</option><option value="desc">新しい順</option><option value="asc">古い順</option></select>` : ''}`;
@@ -1148,10 +1161,118 @@ function groupBlock(title, sub, list, node, opt = {}){
   return frag;
 }
 
-async function renderDirs(node, dirs, token){
+/* ============ アルバム集：人物フォルダの中で「結びの日だけ」などを集めて見る。アルバム本体は動かさない ============ */
+/* 集め方は2つ：①名前に入っている言葉（例：結びの日）で自動で集める ②アルバムを選んで手で入れる。どちらも使える */
+const COLL = {top: null, list: [], loaded: false};
+const collOK = node => lib && lib.type === 'http' && node && node.ref && !node.ref.includes('/');
+const nfc = t => (t || '').normalize('NFC');
+const collCur = top => { try { return sessionStorage.getItem('coll:' + top) || ''; } catch (e) { return ''; } };
+const collSetCur = (top, id) => { try { sessionStorage.setItem('coll:' + top, id); } catch (e) {} };
+function collMembers(c, dirs){
+  const refs = new Set(c.refs.map(nfc)), ex = new Set(c.exclude.map(nfc)), kw = nfc(c.keyword).toLowerCase();
+  return dirs.filter(d => { const n = nfc(d.name); return !ex.has(n) && (refs.has(n) || (kw && n.toLowerCase().includes(kw))); });
+}
+async function collLoad(top, force){
+  if (!force && COLL.loaded && COLL.top === top) return COLL.list;
+  try { const r = await fetch('api/collections?path=' + encodeURIComponent(top), {cache: 'no-store'}); const j = await r.json(); COLL.list = r.ok ? j.collections || [] : []; }
+  catch (e) { COLL.list = []; }
+  COLL.top = top; COLL.loaded = true; return COLL.list;
+}
+async function collSave(top, list){
+  const j = await postJson('api/collections', {path: top, collections: list});
+  COLL.top = top; COLL.list = j.collections || []; COLL.loaded = true;
+}
+async function collPrep(node, dirs){
+  const top = node.ref, list = await collLoad(top);
+  let cur = collCur(top); const c = list.find(x => x.id === cur); if (!c) cur = '';
+  const w = canWriteHere(node);
+  if (!list.length && !w) return null;
+  const bar = document.createElement('div'); bar.className = 'collbar';
+  bar.innerHTML = `<span class="cl">📚 アルバム集</span><button class="chip ${cur ? '' : 'on'}" data-c="">すべて<small>${dirs.length}</small></button>`
+    + list.map(x => `<button class="chip ${x.id === cur ? 'on' : ''}" data-c="${esc(x.id)}">${esc(x.name)}<small>${collMembers(x, dirs).length}</small></button>`).join('')
+    + (w ? `<button class="chip add" id="cNew">＋ アルバム集を作る</button>${cur ? '<button class="chip" id="cEdit">✎ 変更</button>' : ''}` : '');
+  bar.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { collSetCur(top, b.dataset.c); scrollPos.set(node.path, 0); renderFolder(); });
+  const nb = bar.querySelector('#cNew'); if (nb) nb.onclick = () => collEdit(node, dirs, null);
+  const eb = bar.querySelector('#cEdit'); if (eb) eb.onclick = () => collEdit(node, dirs, c);
+  return {bar, shown: c ? collMembers(c, dirs) : dirs, title: c ? c.name : ''};
+}
+/* 作る・変える画面 */
+function collEdit(node, dirs, c){
+  const d = $('#mvDlg'), top = node.ref;
+  d.onclose = null; d.oncancel = e => { e.preventDefault(); d.close(); };
+  d.innerHTML = `<div class="colldlg"><h3>${c ? 'アルバム集を変更' : '新しいアルバム集'}</h3>
+    <label>アルバム集の名前</label><input type="text" id="cName" placeholder="例：結びの日" value="${esc(c ? c.name : '')}">
+    <label>名前にこの言葉が入るアルバムを自動で集める（空欄なら、選んで入れたものだけ）</label><input type="text" id="cKw" placeholder="例：結びの日" value="${esc(c ? c.keyword : '')}">
+    <div class="cprev" id="cPrev"></div></div>
+    <div class="row mvrow">${c ? '<button class="btn danger" id="cDel">このアルバム集を消す</button>' : ''}<button class="btn" id="cNo">やめる</button><button class="btn primary" id="cOk">保存</button></div>`;
+  const nm = d.querySelector('#cName'), kw = d.querySelector('#cKw');
+  let kwTouched = !!c;
+  const prev = () => {
+    const tmp = {refs: c ? c.refs : [], exclude: c ? c.exclude : [], keyword: kw.value.trim()};
+    const m = collMembers(tmp, dirs);
+    d.querySelector('#cPrev').innerHTML = m.length ? `入るアルバム ${m.length}件：<br>` + m.slice(0, 30).map(x => '・' + esc(x.name)).join('<br>') + (m.length > 30 ? '<br>…' : '') : 'いま入るアルバムはありません（保存したあと、アルバムを選んで入れられます）';
+  };
+  nm.oninput = () => { if (!kwTouched){ kw.value = nm.value; prev(); } };
+  kw.oninput = () => { kwTouched = true; prev(); };
+  prev();
+  d.querySelector('#cNo').onclick = () => d.close();
+  d.querySelector('#cOk').onclick = async () => {
+    const name = nm.value.trim(); if (!name){ nm.focus(); return; }
+    const list = COLL.list.map(x => Object.assign({}, x));
+    let id = c && c.id;
+    if (c){ const x = list.find(y => y.id === c.id); x.name = name; x.keyword = kw.value.trim(); }
+    else { id = Math.random().toString(36).slice(2, 10); list.push({id, name, keyword: kw.value.trim(), refs: [], exclude: []}); }
+    try { await collSave(top, list); d.close(); collSetCur(top, (COLL.list.find(x => x.name === name) || {}).id || id); toast(`アルバム集「${name}」を保存しました`); renderFolder(); }
+    catch (e) { alert('保存できませんでした：' + e.message); }
+  };
+  const del = d.querySelector('#cDel');
+  if (del) del.onclick = async () => {
+    if (!confirm(`アルバム集「${c.name}」を消します。\nアルバムや写真そのものは消えません。よろしいですか？`)) return;
+    try { await collSave(top, COLL.list.filter(x => x.id !== c.id)); d.close(); collSetCur(top, ''); toast('アルバム集を消しました（アルバムはそのままです）'); renderFolder(); }
+    catch (e) { alert('消せませんでした：' + e.message); }
+  };
+  d.showModal(); setTimeout(() => nm.focus(), 50);
+}
+/* 選んだアルバムをアルバム集へ入れる／外す */
+async function collAdd(items){
+  const top = current.ref, names = items.filter(x => x.type === 'dir').map(x => x.item.name);
+  if (!names.length){ toast('アルバムを選んでください'); return; }
+  const list = await collLoad(top);
+  const d = $('#mvDlg');
+  d.onclose = null; d.oncancel = e => { e.preventDefault(); d.close(); };
+  d.innerHTML = `<h3>${names.length}件をどのアルバム集に入れますか</h3><div class="mvlist">${list.length ? list.map(x => `<button class="mvdir" data-id="${esc(x.id)}">📚 ${esc(x.name)}</button>`).join('') : '<div class="mvnone">まだアルバム集がありません</div>'}</div>
+    <div class="row mvrow"><button class="btn" id="cNew2">＋ 新しいアルバム集を作って入れる</button><button class="btn" id="cNo">やめる</button></div>`;
+  const put = async (lst, id) => {
+    const x = lst.find(y => y.id === id);
+    x.refs = [...new Set([...x.refs, ...names])]; x.exclude = x.exclude.filter(n => !names.map(nfc).includes(nfc(n)));
+    await collSave(top, lst); d.close(); setSelect(false); toast(`${names.length}件を「${x.name}」に入れました`); renderFolder();
+  };
+  d.querySelectorAll('[data-id]').forEach(b => b.onclick = () => put(COLL.list.map(x => Object.assign({}, x)), b.dataset.id).catch(e => alert('入れられませんでした：' + e.message)));
+  d.querySelector('#cNo').onclick = () => d.close();
+  d.querySelector('#cNew2').onclick = async () => {
+    const name = (prompt('新しいアルバム集の名前（例：結びの日）') || '').trim(); if (!name) return;
+    const id = Math.random().toString(36).slice(2, 10);
+    try { await put([...COLL.list.map(x => Object.assign({}, x)), {id, name, keyword: '', refs: [], exclude: []}], id); collSetCur(top, id); renderFolder(); }
+    catch (e) { alert('作れませんでした：' + e.message); }
+  };
+  d.showModal();
+}
+async function collRemove(items){
+  const top = current.ref, id = collCur(top), names = items.filter(x => x.type === 'dir').map(x => nfc(x.item.name));
+  const lst = COLL.list.map(x => Object.assign({}, x)), x = lst.find(y => y.id === id);
+  if (!x || !names.length) return;
+  const kw = nfc(x.keyword).toLowerCase();
+  x.refs = x.refs.filter(n => !names.includes(nfc(n)));
+  for (const n of names) if (kw && n.toLowerCase().includes(kw) && !x.exclude.map(nfc).includes(n)) x.exclude.push(n);   // 言葉で集まっているものは「入れない」に記録
+  try { await collSave(top, lst); setSelect(false); toast(`${names.length}件を「${x.name}」から外しました（アルバムはそのままです）`); renderFolder(); }
+  catch (e) { alert('外せませんでした：' + e.message); }
+}
+async function renderDirs(node, dirs, token, coll){
   const v = albumView(), list = albumLayout() === 'list';
   albumMap(node, dirs, token);   // 上の方に、一覧にあるアルバムの宿泊先の地図（宿泊データがある家族だけ）
-  main.appendChild(viewBar(node, dirs));
+  if (coll) main.appendChild(coll.bar);
+  main.appendChild(viewBar(node, dirs, coll && coll.title));
+  if (!dirs.length){ main.insertAdjacentHTML('beforeend', '<div class="empty">このアルバム集にはまだアルバムがありません。<br>アルバムを選んで（「選択」）「📚 アルバム集へ」で入れるか、「✎ 変更」で集める言葉を決めてください。</div>'); return; }
   if (dirs.length < 2 || v === 'all'){ main.appendChild(groupBlock(null, '', dirs, node, {list: list && dirs.length > 1})); return; }
   if (v === 'year'){
     const g = new Map();
@@ -1777,6 +1898,7 @@ function updateSelbar(){
   bar.innerHTML = `<span>${n}件を選択中</span>
     <button class="btn" id="sAll">すべて選択</button>
     <button class="btn primary" id="sSave" ${nMedia ? '' : 'disabled'}>⬇ 保存</button>
+    ${w && collOK(current) && items.some(x => x.type === 'dir') ? `<button class="btn" id="sColl">📚 アルバム集へ</button>${collCur(current.ref) && COLL.list.some(x => x.id === collCur(current.ref)) ? '<button class="btn" id="sCollOut">アルバム集から外す</button>' : ''}` : ''}
     ${w ? `<button class="btn" id="sMove" ${n ? '' : 'disabled'}>移動</button>
     <button class="btn" id="sRen" ${n === 1 ? '' : 'disabled'}>名前変更</button>
     <button class="btn danger" id="sDel" ${n ? '' : 'disabled'}>🗑 削除</button>` : ''}
@@ -1788,6 +1910,8 @@ function updateSelbar(){
   $('#sDel').onclick = () => trashItems(items);
   $('#sRen').onclick = () => renameItem(items[0]);
   $('#sMove').onclick = () => moveItems(items);
+  const sc = $('#sColl'); if (sc) sc.onclick = () => collAdd(items);
+  const so = $('#sCollOut'); if (so) so.onclick = () => collRemove(items);
 }
 function toggleSel(el, item, type){
   if (SEL.map.has(item.path)) SEL.map.delete(item.path); else SEL.map.set(item.path, {type, item});
