@@ -1322,8 +1322,14 @@ async function albumMap(node, dirs, token, slot){
       focusStep = 2;
       // その宿がある地域（沖縄なら沖縄本島、九州なら九州全体）が地図いっぱいになるように
       const box = L.latLngBounds([]);
-      for (const m of mks){ const r = areaOf(m.getLatLng()); box.extend(r); }
-      map.flyToBounds(box, {padding: [6, 6], duration: .6});
+      const uniq = [...new Set(mks.map(m => m.getLatLng().lat.toFixed(3) + ',' + m.getLatLng().lng.toFixed(3)))];
+      if (uniq.length > 1){   // 場所が複数（まとめた旅行など）：全部の点が見分けられるところまで寄る
+        for (const m of mks) box.extend(m.getLatLng());
+        map.flyToBounds(box, {padding: [36, 36], maxZoom: 12, duration: .6});
+      } else {
+        for (const m of mks){ const r = areaOf(m.getLatLng()); box.extend(r); }
+        map.flyToBounds(box, {padding: [6, 6], duration: .6});
+      }
       note(el, '📍 拡大しました・もう一度押すと開きます');
       return true;
     }
@@ -1333,7 +1339,8 @@ async function albumMap(node, dirs, token, slot){
     hl = mks.map(m => L.marker(m.getLatLng(), {icon: hlIcon, zIndexOffset: 2000, interactive: false}).addTo(map));
     home();
     showInfo(mks[0]._pl, mks[0]);
-    note(el, '📍 地図に表示中・もう一度押すと拡大します');
+    const nPl = new Set(mks.map(m => m._pl)).size;
+    note(el, `📍 地図に表示中${nPl > 1 ? `（${nPl}か所）` : ''}・もう一度押すと拡大します`);
     return true;
   };
   map.addLayer(cluster);
