@@ -857,7 +857,11 @@ class Stays:
         for r in merged:
             pos, how = None, None
             fx = r.get('_fix')
-            if fx and (fx.get('address') or fx.get('q')):
+            if fx and isinstance(fx.get('lat'), (int, float)) and isinstance(fx.get('lng'), (int, float)):   # 位置を直接（写真の位置情報など）
+                pos, how = (float(fx['lat']), float(fx['lng'])), 'lookup'
+                if fx.get('note'):
+                    r['note'] = fx['note']
+            elif fx and (fx.get('address') or fx.get('q')):
                 a = fx.get('address') or ''
                 if any(p in a for p in PREFS):
                     pos = self.geo.search(re.sub(r'[\s　,，、]+', '', a), 'gsi')
