@@ -257,11 +257,27 @@ class Calendar:
             out = []
             for cal in cals:
                 url = cal['url']
+                # 最後に読めた内容を残しておき、読めないとき（通信の不調・アカウントが使えなくなったとき）はそれを使う
+                keep = os.path.join(os.path.dirname(os.path.abspath(self.path)), 'calendar-cache',
+                                    hashlib.sha1(url.encode('utf-8')).hexdigest()[:16] + '.ics')
                 try:
                     with _ur.urlopen(url, timeout=20) as r:
                         text = r.read().decode('utf-8', 'replace')
+                    if 'BEGIN:VCALENDAR' in text:
+                        try:
+                            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                            tmp = keep + '.tmp'
+                            with open(tmp, 'w', encoding='utf-8') as f:
+                                f.write(text)
+                            os.chmod(tmp, 0o600)
+                            os.replace(tmp, keep)
+                        except OSError:
+                            pass
                 except Exception:
-                    continue
+                    try:
+                        text = open(keep, encoding='utf-8').read()
+                    except OSError:
+                        continue
                 ev = None
                 for line in self._unfold(text):
                     if line == 'BEGIN:VEVENT':
