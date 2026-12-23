@@ -1231,7 +1231,8 @@ async function albumMap(node, dirs, token, slot){
     const end = a.isoEnd || a.iso;
     const lastNight = end > a.iso ? new Date(Date.parse(end + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10) : a.iso;
     for (const st of STAYS.stays){
-      if (!(st.checkin <= lastNight && a.iso < st.checkout)) continue;
+      // 宿は「泊まった夜」で、行き先・お店（visit）は旅行の最終日の分も含めて合わせる（複数の場所があれば全部に点が出る）
+      if (!(st.checkin <= (st.kind === 'visit' ? end : lastNight) && a.iso < st.checkout)) continue;
       if (typeof st.lat !== 'number' || typeof st.lng !== 'number') continue;
       const lng = st.lng < -30 ? st.lng + 360 : st.lng;   // ハワイなどは日本の東側に
       const k = st.lat.toFixed(3) + ',' + lng.toFixed(3);
