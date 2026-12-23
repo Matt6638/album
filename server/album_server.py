@@ -1940,6 +1940,9 @@ class Handler(BaseHTTPRequestHandler):
                 t = self.server.taken.get(p, st)
                 if t:
                     item['taken'] = t
+                g = self.server.taken.gps(p, st)
+                if g:
+                    item['gps'] = [round(g[0], 5), round(g[1], 5)]   # 振り分けで「同じ場所の写真」をまとめるため
         self.send_json({'dirs': dirs, 'files': files})
 
     # ---- ファイル送信（動画の途中再生に必要な Range 要求に対応） ----

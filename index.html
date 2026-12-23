@@ -559,6 +559,7 @@ async function listDir(node){
       for (const f of j.files){
         const k = f.conv ? 'video' : kindOf(f.name), it = {name: f.name, path: node.path + '/' + f.name, kind: k || 'doc', ref: sub(f.name), size: f.size, mtime: f.mtime};
         if (f.taken) it.taken = f.taken;   // 撮影日時（写真・動画の中の記録）
+        if (f.gps) it.gps = f.gps;       // 撮影場所（振り分けで同じ場所の写真をまとめる）
         if (f.conv) it.conv = f.conv;
         if (f.light) it.light = 1;
         if (f.fixrot) it.fixrot = 1;   // GoProの向きを直した動画（軽い版で見る）   // ネット越しでも止まりにくい軽い版がある   // そのままでは再生できない動画（VROなど）：Macで作ったMP4で再生する
@@ -2051,10 +2052,43 @@ async function autoSort(node, media, dirs){
   }
   const al = albums.map(a => Object.assign({}, a, parseName(a.name))).filter(a => a.iso);
   const left = new Set(media.map(m => m.ref));
+  // 結びの日：この人物フォルダに「結びの日」のアルバム集があれば、毎月21日に同じ場所で撮った写真を結びの日のアルバムにまとめる（旅行のアルバムには入れない）
+  const topRef = (base.ref || '').split('/')[0];
+  const musubiOn = lib.type === 'http' && topRef && (await collLoad(topRef)).some(c => /結びの日/.test(nfc(c.name + ' ' + c.keyword)));
+  const distM = (a, b) => { const r = Math.PI / 180, x = (b[1] - a[1]) * r * Math.cos((a[0] + b[0]) / 2 * r), y = (b[0] - a[0]) * r; return Math.sqrt(x * x + y * y) * 6371000; };
+  function musubiPlan(){
+    if (!musubiOn) return [];
+    const byDay = new Map();
+    for (const m of media){
+      if (!left.has(m.ref) || !m.taken || !m.gps) continue;
+      const day = localIso(m.taken); if (!day.endsWith('-21')) continue;
+      if (!byDay.has(day)) byDay.set(day, []); byDay.get(day).push(m);
+    }
+    const out = [];
+    for (const [day, ms] of byDay){
+      const cl = [];   // 300m以内をひとまとまりに
+      for (const m of ms){ const c = cl.find(c => distM(c.at, m.gps) < 300); if (c) c.items.push(m); else cl.push({at: m.gps, items: [m]}); }
+      cl.sort((a, b) => b.items.length - a.items.length);
+      if (!cl.length || cl[0].items.length < 2) continue;   // 同じ場所で2枚以上のときだけ
+      const a = al.find(x => x.iso === day && /結びの日/.test(nfc(x.name)));
+      out.push({day, items: cl[0].items, a});
+    }
+    return out.sort((x, y) => x.day < y.day ? -1 : 1);
+  }
+  async function musubiMove(g){
+    let ref = g.a && g.a.ref;
+    if (!ref){
+      const j = await postJson('api/mkdir', {path: base.ref, name: albumPrefix(g.day, g.day) + '_結びの日'});
+      ref = base.ref ? base.ref + '/' + j.name : j.name;
+      al.push(Object.assign({name: j.name, ref}, parseName(j.name)));
+    }
+    await moveTo(g.items, ref);
+  }
   function plan(){
     const byAlb = new Map(), noAlb = new Map(), noDate = [], both = new Map();   // both：日付が2つ以上のアルバムに当てはまる（旅行中の記念日など）
+    const mus = musubiPlan(), inMus = new Set(mus.flatMap(g => g.items.map(m => m.ref)));
     for (const m of media){
-      if (!left.has(m.ref)) continue;
+      if (!left.has(m.ref) || inMus.has(m.ref)) continue;
       if (!m.taken){ noDate.push(m); continue; }
       const day = localIso(m.taken);
       const hits = al.filter(a => day >= a.iso && day <= (a.isoEnd || a.iso));
@@ -2072,7 +2106,7 @@ async function autoSort(node, media, dirs){
       if (last && Date.parse(dy) - Date.parse(last.to) <= 86400000){ last.to = dy; last.items.push(...noAlb.get(dy)); }
       else runs.push({from: dy, to: dy, items: [...noAlb.get(dy)]});
     }
-    return {groups: [...byAlb.values()], runs, noDate, choose: [...both.values()]};
+    return {groups: [...byAlb.values()], runs, noDate, choose: [...both.values()], mus};
   }
   const fmtD = iso => { const [y, m, dd] = iso.split('-'); return `${+y}年${+m}月${+dd}日`; };
   const thumbs = items => `<div class="asth">${items.slice(0, 8).map(m => `<img src="${thumbUrl(m)}" alt="" loading="lazy">`).join('')}${items.length > 8 ? `<span>＋${items.length - 8}</span>` : ''}</div>`;
@@ -2102,10 +2136,12 @@ async function autoSort(node, media, dirs){
     await moveTo(r.items, ref);
   }
   function draw(){
-    const {groups, runs, noDate, choose} = plan();
+    const {groups, runs, noDate, choose, mus} = plan();
     d.innerHTML = `<h3>アルバムへ振り分ける</h3>
       <div class="mvsub">撮影日から、合うアルバムを探しました。</div>
       <div class="aslist">
+        ${mus.map((g, i) => `<div class="asg"><div class="ash"><b>💍 ${esc(fmtD(g.day))}・結びの日</b><small>同じ場所で撮った${g.items.length}件 → ${g.a ? '「' + esc(g.a.name) + '」に入れます' : '新しく「' + esc(albumPrefix(g.day, g.day)) + '_結びの日」を作って入れます'}</small></div>${thumbs(g.items)}
+          <button class="btn primary" data-mu="${i}">結びの日のアルバムに入れる</button></div>`).join('')}
         ${groups.map((g, i) => `<div class="asg"><div class="ash"><b>→ ${esc(g.a.title || g.a.name)}</b><small>${esc(g.a.date)}・${g.items.length}件</small></div>${thumbs(g.items)}
           <button class="btn primary" data-g="${i}">このアルバムに移す</button></div>`).join('')}
         ${choose.map((c, i) => `<div class="asg"><div class="ash"><b>${esc(fmtD(c.day))}</b><small>${c.items.length}件・この日は${c.cands.length}つのアルバムに当てはまります。どちらに入れますか？</small></div>${thumbs(c.items)}
@@ -2114,11 +2150,12 @@ async function autoSort(node, media, dirs){
           <span class="asbtns"><button class="btn primary" data-ra="${i}" hidden>＋ このアルバムを作って移す</button><button class="btn" data-r="${i}">＋ 名前を入れて新しいアルバムを作る</button><button class="btn" data-rp="${i}">ほかのアルバムを選ぶ</button></span></div>`).join('')}
         ${noDate.length ? `<div class="asg"><div class="ash"><b>撮影日がわからないもの</b><small>${noDate.length}件</small></div>${thumbs(noDate)}
           <button class="btn" id="asPick">選んで移動する</button></div>` : ''}
-        ${!groups.length && !runs.length && !noDate.length && !choose.length ? '<div class="mvnone">振り分けるものはもうありません</div>' : ''}
+ ${!mus.length && !groups.length && !runs.length && !noDate.length && !choose.length ? '<div class="mvnone">振り分けるものはもうありません</div>' : ''}
       </div>
       <div class="row"><button class="btn primary" id="asAll" hidden>✨ まとめて自動でアルバム化</button><button class="btn" id="asClose">閉じる</button></div>`;
     const busy = async fn => { d.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); changed = true; } catch (e) { alert('移動できませんでした：' + e.message); } draw(); };
     d.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { const g = groups[+b.dataset.g]; busy(() => moveTo(g.items, g.a.ref)); });
+    d.querySelectorAll('[data-mu]').forEach(b => b.onclick = () => busy(() => musubiMove(mus[+b.dataset.mu])));
     d.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
       const r = runs[+b.dataset.r];
       makeFolder({ref: base.ref, name: base.name}, null, async ref => { if (ref){ await busy(() => moveTo(r.items, ref)); al.push(Object.assign({name: ref.split('/').pop(), ref}, parseName(ref.split('/').pop()))); draw(); } }, {from: r.from, to: r.to, title: d.querySelector(`.astitle[data-t="${b.dataset.r}"]`).dataset.title || ''});
@@ -2139,7 +2176,7 @@ async function autoSort(node, media, dirs){
     };
     // 予定から名前が付く日は、ボタン1つで作って移せる
     const titled = new Map();
-    const showAll = () => { const n = groups.length + titled.size; const all = d.querySelector('#asAll'); if (all){ all.hidden = n < 2; all.textContent = `✨ まとめて自動でアルバム化（${n}アルバム）`; } };
+    const showAll = () => { const n = mus.length + groups.length + titled.size; const all = d.querySelector('#asAll'); if (all){ all.hidden = n < 2; all.textContent = `✨ まとめて自動でアルバム化（${n}アルバム）`; } };
     showAll();
     runs.forEach(async (r, i) => {
       const t = await autoTitle(r); const el = d.querySelector(`.astitle[data-t="${i}"]`); if (!el || !t) return;
@@ -2148,6 +2185,7 @@ async function autoSort(node, media, dirs){
       titled.set(i, t); showAll();
     });
     d.querySelector('#asAll').onclick = () => busy(async () => {
+      for (const g of mus) await musubiMove(g);
       for (const g of groups) await moveTo(g.items, g.a.ref);
       for (const [i, t] of titled) await makeAndMove(runs[i], t);
     });
