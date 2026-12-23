@@ -1637,7 +1637,9 @@ class Handler(BaseHTTPRequestHandler):
         items = body.get('items') or []
         if not isinstance(items, list) or not 0 < len(items) <= 2000:
             return self.send_json({'error': '対象がありません'}, 400)
-        done, errors, renamed = [], [], []
+        done, errors, renamed, moved = [], [], [], []
+        dest_rel = os.path.relpath(dest, self.server.root).replace(os.sep, '/')
+        if dest_rel == '.': dest_rel = ''
         for rel in items:
             full, e = self.item_path(rel)
             if e:
@@ -1652,11 +1654,12 @@ class Handler(BaseHTTPRequestHandler):
                     final = self.free_name(dest, name, os.path.isdir(full))
                     os.rename(full, os.path.join(dest, final))
                 done.append(rel)
+                moved.append({'from': rel, 'to': (dest_rel + '/' if dest_rel else '') + final})   # 「元に戻す」用
                 if final != name:
                     renamed.append(f'{name} → {final}')
             except OSError as ex:
                 errors.append(f'{name}：移せませんでした（{type(ex).__name__}）')
-        self.send_json({'ok': True, 'done': done, 'errors': errors, 'renamed': renamed})
+        self.send_json({'ok': True, 'done': done, 'errors': errors, 'renamed': renamed, 'moved': moved})
 
     def api_rename(self, body):
         full, err = self.item_path(body.get('path', ''))

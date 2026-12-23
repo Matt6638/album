@@ -1797,7 +1797,7 @@ async function postJson(path, body){
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
 }
-function afterChange(j, okMsg){
+function afterChange(j, okMsg, action){
   setSelect(false); listCache.clear(); metaCache.clear();
   const errs = (j && j.errors) || [], ren = (j && j.renamed) || [];
   if (errs.length || ren.length){
@@ -1806,7 +1806,7 @@ function afterChange(j, okMsg){
     if (errs.length) lines.push('できなかったもの：', ...errs);
     xfer.show(`<div class="xt">${lines.map(esc).join('<br>')}</div><div class="xa"><button class="btn primary" id="xOk">OK</button></div>`);
     $('#xOk').onclick = () => xfer.hide();
-  } else toast(okMsg);
+  } else toast(okMsg, action ? 10000 : 3000, action);
   renderFolder();
 }
 async function trashItems(items){
@@ -2025,12 +2025,56 @@ async function autoSort(node, media, dirs){
   d.onclose = onClose;
   draw(); d.showModal();
 }
+/* アルバム（フォルダ）を移す先：アルバムの中ではなく「場所」（00_family・06_淳宏ちほ など）を選ぶ */
+function pickPlace(title, fromRef){
+  return new Promise(resolve => {
+    const d = $('#mvDlg');
+    let done = false;
+    const close = v => { if (done) return; done = true; d.close(); resolve(v); };
+    d.onclose = null; d.oncancel = e => { e.preventDefault(); close(null); };
+    const here = (fromRef || '').split('/').slice(0, -1).join('/') || (fromRef || '');
+    d.innerHTML = `<h3>${esc(title)}</h3><div class="mvsub">アルバムはそのまま、移したい場所を選んでください（アルバムの中には入りません）。</div>
+      <div class="mvlist">読み込み中…</div>
+      <div class="row mvrow"><button class="btn" id="mvTree">フォルダをたどって選ぶ</button><button class="btn" id="mvNo">やめる</button></div>`;
+    $('#mvNo').onclick = () => close(null);
+    $('#mvTree').onclick = async () => { done = true; d.close(); resolve(await pickFolder('', title)); };
+    d.showModal();
+    fetch('api/list?path=', {cache: 'no-store'}).then(r => r.json()).then(j => {
+      const list = d.querySelector('.mvlist'); list.innerHTML = '';
+      (j.dirs || []).sort((x, y) => collator.compare(x, y)).forEach(n => {
+        const b = document.createElement('button'); b.className = 'mvdir';
+        b.textContent = '📁 ' + placeLabel(n) + (n === here ? '（いまの場所）' : '');
+        if (n === here) b.disabled = true; else b.onclick = () => close(n);
+        list.appendChild(b);
+      });
+    }).catch(e => { d.querySelector('.mvlist').textContent = '読み込めませんでした：' + e.message; });
+  });
+}
 async function moveItems(items){
-  const dest = await pickAlbum(items, `${items.length}件をどのアルバムに移しますか`, current.ref);
+  const dirs = items.filter(x => x.type === 'dir');
+  const dest = dirs.length ? await pickPlace(`${items.length}件をどこに移しますか`, current.ref) : await pickAlbum(items, `${items.length}件をどのアルバムに移しますか`, current.ref);
   if (dest == null) return;
   if (dest === current.ref){ toast('いまと同じフォルダです'); return; }
-  try { const j = await postJson('api/move', {items: items.map(x => x.item.ref), dest}); afterChange(j, `${j.done.length}件を「${dest.split('/').pop()}」に移しました`); }
-  catch (e) { alert('移動できませんでした：' + e.message); }
+  const label = dest.split('/').map(placeLabel).join(' › ');
+  if (dirs.length && !confirm(`${dirs.length}件のアルバム${items.length > dirs.length ? `と写真など${items.length - dirs.length}件` : ''}を\n「${label}」\nへ移します。よろしいですか？`)) return;
+  try {
+    const j = await postJson('api/move', {items: items.map(x => x.item.ref), dest});
+    afterChange(j, `${j.done.length}件を「${dest.split('/').pop()}」に移しました`, undoMove(j));
+  } catch (e) { alert('移動できませんでした：' + e.message); }
+}
+/* 移した直後の「元に戻す」：移した物を、それぞれ元のフォルダへ戻す */
+function undoMove(j){
+  const mv = (j && j.moved) || [];
+  if (!mv.length) return null;
+  return {label: '元に戻す', run: async () => {
+    const back = new Map();
+    for (const m of mv){ const up = m.from.split('/').slice(0, -1).join('/'); if (!back.has(up)) back.set(up, []); back.get(up).push(m.to); }
+    try {
+      let n = 0, errs = [];
+      for (const [up, refs] of back){ const r = await postJson('api/move', {items: refs, dest: up}); n += r.done.length; errs.push(...(r.errors || [])); }
+      afterChange({errors: errs}, `${n}件を元の場所に戻しました`);
+    } catch (e) { alert('元に戻せませんでした：' + e.message); }
+  }};
 }
 /* ゴミ箱 */
 async function renderTrash(){
